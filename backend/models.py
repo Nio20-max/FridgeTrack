@@ -6,7 +6,7 @@ from datetime import date
 from typing import Literal, Optional
 from urllib.parse import urlparse
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, StrictInt, field_validator
 
 
 def _validate_iso_date(v: Optional[str]) -> Optional[str]:
@@ -118,7 +118,7 @@ class ScanRequest(BaseModel):
 class ShoppingItemCreate(BaseModel):
     name: str = Field(..., min_length=1)
     barcode: Optional[str] = None
-    quantity: int = Field(default=1, ge=1)
+    quantity: StrictInt = Field(default=1, ge=1)
     unit: str = "Stk"
     category: Optional[str] = None
     checked: bool = False
@@ -133,7 +133,7 @@ class ShoppingItemCreate(BaseModel):
 class ShoppingItemUpdate(BaseModel):
     name: Optional[str] = Field(default=None, min_length=1)
     barcode: Optional[str] = None
-    quantity: Optional[int] = Field(default=None, ge=1)
+    quantity: Optional[StrictInt] = Field(default=None, ge=1)
     unit: Optional[str] = None
     category: Optional[str] = None
     checked: Optional[bool] = None
@@ -143,6 +143,13 @@ class ShoppingItemUpdate(BaseModel):
     @classmethod
     def validate_name(cls, v: Optional[str]) -> Optional[str]:
         return _validate_name(v)
+
+    @field_validator("quantity")
+    @classmethod
+    def validate_quantity(cls, v: Optional[int]) -> Optional[int]:
+        if v is None:
+            raise ValueError("quantity must not be null")
+        return v
 
 
 class ShoppingCheckoutRequest(BaseModel):

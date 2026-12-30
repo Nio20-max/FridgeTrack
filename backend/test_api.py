@@ -1888,3 +1888,95 @@ def test_items_migration_adds_favorite_and_min_quantity(tmp_path, monkeypatch):
         row = c.execute("SELECT * FROM items WHERE name = 'Altbestand'").fetchone()
         assert row["is_favorite"] == 0
         assert row["min_quantity"] == 0
+
+
+def test_shopping_update_quantity(client: TestClient):
+    created = client.post(
+        "/api/shopping",
+        json={
+            "name": "Brot",
+            "barcode": "4001234567890",
+            "quantity": 2,
+            "unit": "Stk",
+            "notes": "Vollkorn",
+            "checked": False,
+        },
+    )
+    assert created.status_code == 201
+    item_id = created.json()["id"]
+
+    def get_row() -> dict:
+        rows = [r for r in client.get("/api/shopping").json() if r["id"] == item_id]
+        assert len(rows) == 1
+        return rows[0]
+
+    # Increasing quantity via quantity-only PUT keeps all other fields intact
+    up = client.put(f"/api/shopping/{item_id}", json={"quantity": 7})
+    assert up.status_code == 200
+    assert up.json()["quantity"] == 7
+    assert up.json()["name"] == "Brot"
+    assert up.json()["barcode"] == "4001234567890"
+    assert up.json()["unit"] == "Stk"
+    assert up.json()["notes"] == "Vollkorn"
+    assert up.json()["checked"] is False
+    assert get_row()["quantity"] == 7
+
+    # Decreasing to the minimum allowed value of 1 persists
+    down = client.put(f"/api/shopping/{item_id}", json={"quantity": 1})
+    assert down.status_code == 200
+    assert down.json()["quantity"] == 1
+    assert down.json()["notes"] == "Vollkorn"
+    assert get_row()["quantity"] == 1
+
+    # Quantity combined with another field applies both
+    combined = client.put(f"/api/shopping/{item_id}", json={"quantity": 4, "checked": True})
+    assert combined.status_code == 200
+    assert combined.json()["quantity"] == 4
+    assert combined.json()["checked"] is True
+    assert combined.json()["name"] == "Brot"
+    assert combined.json()["unit"] == "Stk"
+    assert get_row()["quantity"] == 4
+    assert get_row()["checked"] is True
+
+    # Invalid quantities rejected with 422, leaving the stored value untouched
+    for invalid in (0, -1, -5, 1.5, True, "3", None):
+        resp = client.put(f"/api/shopping/{item_id}", json={"quantity": invalid})
+        assert resp.status_code == 422, f"expected 422 for quantity={invalid!r}, got {resp.status_code}"
+        assert get_row()["quantity"] == 4
+
+    # Invalid payloads mixing a bad quantity with valid fields do not partially apply
+    bad_mixed = client.put(
+        f"/api/shopping/{item_id}", json={"quantity": 0, "name": "Sollte nicht gespeichert werden"}
+    )
+    assert bad_mixed.status_code == 422
+    assert get_row()["name"] == "Brot"
+    assert get_row()["quantity"] == 4
+
+    # Unknown fields are ignored; empty payload is a no-op
+    unknown = client.put(f"/api/shopping/{item_id}", json={"unknown_field": 123})
+    assert unknown.status_code == 200
+    assert unknown.json()["quantity"] == 4
+    assert unknown.json()["name"] == "Brot"
+    empty = client.put(f"/api/shopping/{item_id}", json={})
+    assert empty.status_code == 200
+    assert empty.json()["quantity"] == 4
+
+    # Null on other NOT NULL columns must not cause a 500
+    null_name = client.put(f"/api/shopping/{item_id}", json={"name": None})
+    assert null_name.status_code == 200
+    assert null_name.json()["name"] == "Brot"
+    assert get_row()["quantity"] == 4
+
+    # Nonexistent shopping item returns 404
+    assert client.put("/api/shopping/999999", json={"quantity": 2}).status_code == 404
+
+    # POST also enforces the same integer >= 1 quantity rule
+    assert client.post("/api/shopping", json={"name": "Butter", "quantity": 0}).status_code == 422
+    assert client.post("/api/shopping", json={"name": "Butter", "quantity": -2}).status_code == 422
+    assert client.post("/api/shopping", json={"name": "Butter", "quantity": 2.5}).status_code == 422
+    assert client.post("/api/shopping", json={"name": "Butter", "quantity": True}).status_code == 422
+    assert client.post("/api/shopping", json={"name": "Butter", "quantity": "3"}).status_code == 422
+    assert client.post("/api/shopping", json={"name": "Butter", "quantity": None}).status_code == 422
+    another = client.post("/api/shopping", json={"name": "Butter", "quantity": 3})
+    assert another.status_code == 201
+    assert another.json()["quantity"] == 3
