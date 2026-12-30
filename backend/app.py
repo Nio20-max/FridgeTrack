@@ -4,18 +4,23 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import asynccontextmanager
+import hashlib
 import json
+import re
+import time
 import urllib.error
+import urllib.parse
+import urllib.request
 from datetime import date
 from pathlib import Path
 from typing import Any, Optional
 
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Query, status
-from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from config import get_app_dir, get_host, get_port, get_web_dir
+from auth import AuthMiddleware, auth_router, init_auth_storage
+from config import get_app_dir, get_auth_mode, get_auth_origin, get_host, get_port, get_web_dir
 from db import db_session, init_db, utc_now_iso
 from models import (
     HealthResponse,
@@ -145,18 +150,80 @@ def _insert_recipe(conn, payload: RecipeImportRequest | RecipeCreate | dict[str,
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     init_db()
+    if get_auth_mode() == "accounts":
+        init_auth_storage()
     yield
 
 
 app = FastAPI(title="FridgeTrack API", version="1.0.0", lifespan=lifespan)
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=False,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+class DynamicCORSMiddleware:
+    """CORS with no wildcard in accounts mode; evaluated per request so env changes apply."""
+
+    def __init__(self, inner_app: Any):
+        self.app = inner_app
+
+    async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+        headers = dict(scope.get("headers", []))
+        origin = headers.get(b"origin", b"").decode("latin-1")
+        mode = get_auth_mode()
+        allowed: str | None = "*" if mode != "accounts" else (get_auth_origin() or None)
+        if allowed is None or (allowed != "*" and origin.rstrip("/") != allowed):
+            # Never forward a disallowed preflight to the auth middleware (which
+            # would return 401); browsers simply get no CORS grant.
+            if scope.get("method") == "OPTIONS" and b"access-control-request-method" in headers:
+                await send(
+                    {
+                        "type": "http.response.start",
+                        "status": 204,
+                        "headers": [(b"vary", b"Origin")],
+                    }
+                )
+                await send({"type": "http.response.body", "body": b""})
+                return
+
+            async def send_with_vary(message: dict[str, Any]) -> None:
+                if message["type"] == "http.response.start":
+                    message = dict(message)
+                    message["headers"] = list(message.get("headers", [])) + [(b"vary", b"Origin")]
+                await send(message)
+
+            await self.app(scope, receive, send_with_vary)
+            return
+        allow_origin = allowed if allowed != "*" else origin or "*"
+        cors_headers = [
+            (b"vary", b"Origin"),
+            (b"access-control-allow-origin", allow_origin.encode("latin-1")),
+            (b"access-control-allow-methods", b"*"),
+            (b"access-control-allow-headers", b"*"),
+        ]
+        if scope.get("method") == "OPTIONS" and b"access-control-request-method" in headers:
+            await send(
+                {
+                    "type": "http.response.start",
+                    "status": 204,
+                    "headers": cors_headers,
+                }
+            )
+            await send({"type": "http.response.body", "body": b""})
+            return
+
+        async def send_with_cors(message: dict[str, Any]) -> None:
+            if message["type"] == "http.response.start":
+                message = dict(message)
+                message["headers"] = list(message.get("headers", [])) + cors_headers
+            await send(message)
+
+        await self.app(scope, receive, send_with_cors)
+
+
+# AuthMiddleware is added before CORS so CORS is the outermost wrapper.
+app.add_middleware(AuthMiddleware)
+app.add_middleware(DynamicCORSMiddleware)
+app.include_router(auth_router)
 
 
 @app.get("/api/health", response_model=HealthResponse)
@@ -169,28 +236,201 @@ def health() -> HealthResponse:
 # ---------------------------------------------------------------------------
 
 
+GITHUB_LATEST_RELEASE_URL = (
+    "https://api.github.com/repos/Nio20-max/FridgeTrack/releases/latest"
+)
+GITHUB_USER_AGENT = "FridgeTrack-API/1.0 (+https://github.com/Nio20-max/FridgeTrack)"
+GITHUB_RELEASE_CACHE_TTL_SECONDS = 600.0
+GITHUB_RELEASE_TIMEOUT_SECONDS = 5.0
+LEGACY_LOCAL_APK_URL = "/api/app/latest.apk"
+ALLOWED_GITHUB_APK_HOSTS = {"github.com", "objects.githubusercontent.com"}
+
 DEFAULT_APP_METADATA: dict[str, Any] = {
     "version_code": 2,
     "version_name": "2.1.0",
-    "apk_url": "/api/app/latest.apk",
+    "apk_url": LEGACY_LOCAL_APK_URL,
     "changelog": "",
 }
+
+# In-memory cache of the last successful GitHub release fetch: (fetched_at, metadata).
+_github_release_cache: tuple[float, dict[str, Any]] | None = None
+
+
+def _version_code_from_release(tag: str, name: str) -> int:
+    """Derive an Android versionCode integer from a release tag/name.
+
+    Accepts numeric tags (``5``, ``v5``), trailing code suffixes (``v2.4.0-5``),
+    or falls back to encoding the semver parts as ``major * 10000 + minor * 100 + patch``.
+    """
+    for candidate in (tag, name):
+        digits = re.findall(r"\d+", candidate or "")
+        if not digits:
+            continue
+        # Numeric tag or explicit trailing version code (e.g. v2.4.0-5 or v2.4.0-code5).
+        plain = (candidate or "").strip().lstrip("vV")
+        if plain.isdigit():
+            return int(plain)
+        match = re.search(r"(?:-|\bcode)(\d+)$", (candidate or "").strip(), re.IGNORECASE)
+        if match:
+            return int(match.group(1))
+        if len(digits) >= 3:
+            return int(digits[0]) * 10000 + int(digits[1]) * 100 + int(digits[2])
+        return int("".join(digits))
+    return DEFAULT_APP_METADATA["version_code"]
+
+
+def _parse_github_release(payload: Any) -> dict[str, Any] | None:
+    """Convert a GitHub latest-release JSON object into Android app metadata."""
+    if not isinstance(payload, dict):
+        return None
+    tag = str(payload.get("tag_name") or "").strip()
+    title = str(payload.get("name") or "").strip()
+    version_name = tag.lstrip("vV") or title
+    if not version_name:
+        return None
+    assets = payload.get("assets")
+    apk_url = ""
+    if isinstance(assets, list):
+        for asset in assets:
+            if not isinstance(asset, dict):
+                continue
+            asset_name = str(asset.get("name") or "")
+            download_url = str(asset.get("browser_download_url") or "")
+            if asset_name.lower().endswith(".apk") and _is_allowed_apk_url(download_url):
+                apk_url = download_url
+                break
+    if not apk_url:
+        return None
+    result: dict[str, Any] = {
+        "version_code": _version_code_from_release(tag, title),
+        "version_name": version_name,
+        "apk_url": apk_url,
+        "changelog": str(payload.get("body") or "").strip(),
+    }
+    # GitHub release assets may expose a sha256 digest in the form "sha256:<hex>".
+    for asset in assets or []:
+        if isinstance(asset, dict) and asset.get("browser_download_url") == apk_url:
+            digest = str(asset.get("digest") or "").strip()
+            if digest.lower().startswith("sha256:") and len(digest) == 71:
+                result["sha256"] = digest.split(":", 1)[1].lower()
+            break
+    return result
+
+
+def _fetch_github_latest_release() -> dict[str, Any] | None:
+    """Fetch and cache the latest GitHub release; returns None on any upstream failure."""
+    global _github_release_cache
+    now = time.monotonic()
+    if _github_release_cache is not None:
+        fetched_at, cached = _github_release_cache
+        if now - fetched_at < GITHUB_RELEASE_CACHE_TTL_SECONDS:
+            return cached
+
+    req = urllib.request.Request(
+        GITHUB_LATEST_RELEASE_URL,
+        headers={
+            "User-Agent": GITHUB_USER_AGENT,
+            "Accept": "application/vnd.github+json",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=GITHUB_RELEASE_TIMEOUT_SECONDS) as resp:
+            raw = resp.read()
+        metadata = _parse_github_release(json.loads(raw.decode("utf-8")))
+    except (urllib.error.URLError, OSError, TimeoutError, ValueError, TypeError):
+        # Upstream unavailable / rate limited / malformed: keep serving cached data if any.
+        return _github_release_cache[1] if _github_release_cache else None
+    if metadata is None:
+        return _github_release_cache[1] if _github_release_cache else None
+    _github_release_cache = (now, metadata)
+    return metadata
+
+
+def _is_allowed_apk_url(url: str) -> bool:
+    """Only the legacy relative APK path or HTTPS GitHub release asset URLs are allowed."""
+    url = url.strip()
+    if url == LEGACY_LOCAL_APK_URL:
+        return True
+    try:
+        parsed = urllib.parse.urlsplit(url)
+    except ValueError:
+        return False
+    if parsed.scheme.lower() != "https" or not parsed.hostname:
+        return False
+    host = parsed.hostname.lower()
+    return host in ALLOWED_GITHUB_APK_HOSTS or host.endswith(".github.com")
+
+
+def _local_apk_sha256() -> str:
+    """SHA-256 of the locally uploaded legacy APK, or empty if absent."""
+    apk_path = get_app_dir() / "FridgeTrack.apk"
+    if not apk_path.is_file():
+        return ""
+    digest = hashlib.sha256()
+    try:
+        with apk_path.open("rb") as f:
+            for chunk in iter(lambda: f.read(65536), b""):
+                digest.update(chunk)
+    except OSError:
+        return ""
+    return digest.hexdigest()
+
+
+def _local_app_metadata() -> dict[str, Any] | None:
+    """Local/dev override from <app_dir>/latest.json (optional, legacy).
+
+    Never returns an arbitrary apk_url: only the legacy relative path or a trusted
+    HTTPS GitHub release URL is accepted. Any other apk_url is replaced with the
+    legacy path so a writable latest.json cannot inject an attacker-controlled URL.
+    """
+    latest_json = get_app_dir() / "latest.json"
+    if not latest_json.is_file():
+        return None
+    try:
+        with latest_json.open("r", encoding="utf-8") as f:
+            data = json.load(f)
+        if not isinstance(data, dict):
+            return None
+    except (OSError, ValueError):
+        return None
+    safe: dict[str, Any] = {
+        key: value for key, value in data.items() if key != "apk_url" and key != "sha256"
+    }
+    raw_url = str(data.get("apk_url") or "").strip()
+    if _is_allowed_apk_url(raw_url):
+        safe["apk_url"] = raw_url
+    else:
+        safe["apk_url"] = LEGACY_LOCAL_APK_URL
+    # Only publish a digest that actually describes the served APK.
+    if safe["apk_url"] == LEGACY_LOCAL_APK_URL:
+        local_digest = _local_apk_sha256()
+        if local_digest:
+            safe["sha256"] = local_digest
+    else:
+        digest = str(data.get("sha256") or "").strip().lower()
+        if digest.startswith("sha256:"):
+            digest = digest[7:]
+        if len(digest) == 64 and all(c in "0123456789abcdef" for c in digest):
+            safe["sha256"] = digest
+    return safe
 
 
 @app.get("/api/app/latest")
 def get_latest_app() -> dict[str, Any]:
-    latest_json = get_app_dir() / "latest.json"
-    if latest_json.is_file():
-        try:
-            with latest_json.open("r", encoding="utf-8") as f:
-                data = json.load(f)
-            if isinstance(data, dict):
-                return data
-        except (OSError, ValueError):
-            pass
+    # Prefer GitHub Releases (the source of truth for published APKs). A local
+    # latest.json in FRIDGETRACK_APP_DIR is respected as a dev/override fallback.
+    release = _fetch_github_latest_release()
+    if release is not None:
+        return dict(release)
+    local = _local_app_metadata()
+    if local is not None:
+        return local
     return dict(DEFAULT_APP_METADATA)
 
 
+# Legacy alias: kept for backwards compatibility with older Android clients that
+# expect a locally uploaded APK at /api/app/latest.apk. New releases are downloaded
+# directly from the GitHub release asset URL returned by /api/app/latest.
 @app.get("/api/app/latest.apk")
 def download_latest_apk():
     apk_path = get_app_dir() / "FridgeTrack.apk"
@@ -382,8 +622,13 @@ def adjust_item(item_id: int, payload: ItemAdjustRequest) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
+import re as _re
+
+
 @app.get("/api/lookup/{barcode}", response_model=ProductLookupResponse)
 async def lookup_product(barcode: str) -> ProductLookupResponse:
+    if not _re.fullmatch(r"[0-9A-Za-z-]{1,64}", barcode):
+        raise HTTPException(status_code=400, detail="invalid barcode")
     with db_session() as conn:
         data = await lookup_barcode(conn, barcode)
     return ProductLookupResponse(**data)
@@ -677,9 +922,9 @@ async def import_recipe(payload: RecipeImportRequest) -> dict[str, Any]:
     except urllib.error.HTTPError as exc:
         raise HTTPException(status_code=400, detail=f"Could not fetch URL (HTTP {exc.code})") from exc
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
-        raise HTTPException(status_code=400, detail=f"Could not fetch URL: {exc}") from exc
+        raise HTTPException(status_code=400, detail="Could not fetch URL") from exc
     except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+        raise HTTPException(status_code=422, detail="Could not fetch URL") from exc
 
     if not payload.save:
         return parsed
@@ -726,7 +971,9 @@ def _run_import_job(job_id: int, url: str, source_type: str) -> None:
     except urllib.error.HTTPError as exc:
         _update_import_job(job_id, status_value="failed", error=f"HTTP {exc.code}")
     except Exception as exc:
-        _update_import_job(job_id, status_value="failed", error=str(exc))
+        import logging
+        logging.exception("recipe import job %s failed", job_id)
+        _update_import_job(job_id, status_value="failed", error="Import failed")
 
 
 @app.post("/api/recipes/import-async", status_code=status.HTTP_202_ACCEPTED)

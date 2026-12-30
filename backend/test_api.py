@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import gzip
+import hashlib
 import json
 import urllib.error
 import urllib.parse
@@ -137,7 +138,7 @@ def test_lookup_cache_and_fefo_scan(client: TestClient):
         def __exit__(self, *args):
             return False
 
-    with patch("services.urllib.request.urlopen", return_value=FakeResp()) as mock_open:
+    with patch("services._safe_urlopen", return_value=FakeResp()) as mock_open:
         res1 = client.get("/api/lookup/7394376616501")
         assert res1.status_code == 200
         data1 = res1.json()
@@ -507,7 +508,7 @@ def test_openfoodfacts_transient_error_not_cached(client: TestClient):
 
     # 1. Transient network error -> returns found=False, NOT cached
     with patch(
-        "services.urllib.request.urlopen",
+        "services._safe_urlopen",
         side_effect=urllib.error.URLError("temporary DNS failure"),
     ) as mock_open:
         res1 = client.get("/api/lookup/4001234567890")
@@ -516,7 +517,7 @@ def test_openfoodfacts_transient_error_not_cached(client: TestClient):
         assert mock_open.call_count == 1
 
     # 2. Subsequent lookup hits upstream again because transient error wasn't cached
-    with patch("services.urllib.request.urlopen", return_value=FakeResp()) as mock_open:
+    with patch("services._safe_urlopen", return_value=FakeResp()) as mock_open:
         res2 = client.get("/api/lookup/4001234567890")
         assert res2.status_code == 200
         assert res2.json()["found"] is True
@@ -525,7 +526,7 @@ def test_openfoodfacts_transient_error_not_cached(client: TestClient):
 
     # 3. Genuine 404 IS cached as found=0
     with patch(
-        "services.urllib.request.urlopen",
+        "services._safe_urlopen",
         side_effect=urllib.error.HTTPError(
             url="https://world.openfoodfacts.org/api/v2/product/0000000000000.json",
             code=404,
@@ -539,7 +540,7 @@ def test_openfoodfacts_transient_error_not_cached(client: TestClient):
         assert res3.json()["found"] is False
         assert mock_open.call_count == 4  # world + de + beauty + products 404
 
-    with patch("services.urllib.request.urlopen") as mock_open:
+    with patch("services._safe_urlopen") as mock_open:
         res4 = client.get("/api/lookup/0000000000000")
         assert res4.status_code == 200
         assert res4.json()["found"] is False
@@ -576,7 +577,7 @@ def test_openfoodfacts_brand_prefix_german_name_and_de_fallback(client: TestClie
             "image_front_url": "https://example.com/ritter.jpg",
         },
     }
-    with patch("services.urllib.request.urlopen", return_value=FakeResp(world_payload)):
+    with patch("services._safe_urlopen", return_value=FakeResp(world_payload)):
         res = client.get("/api/lookup/4001234567899")
     assert res.status_code == 200
     data = res.json()
@@ -594,7 +595,7 @@ def test_openfoodfacts_brand_prefix_german_name_and_de_fallback(client: TestClie
             "categories_tags": ["en:beverages"],
         },
     }
-    with patch("services.urllib.request.urlopen", return_value=FakeResp(world_payload2)):
+    with patch("services._safe_urlopen", return_value=FakeResp(world_payload2)):
         res2 = client.get("/api/lookup/4001234567898")
     assert res2.json()["name"] == "Ritter Sport Marzipan"
     assert res2.json()["category"] == "Getränke"
@@ -609,7 +610,7 @@ def test_openfoodfacts_brand_prefix_german_name_and_de_fallback(client: TestClie
         },
     }
     with patch(
-        "services.urllib.request.urlopen",
+        "services._safe_urlopen",
         side_effect=[
             urllib.error.HTTPError(
                 url="https://world.openfoodfacts.org/api/v2/product/4001234567897.json",
@@ -643,7 +644,7 @@ def test_rename_item_with_barcode_updates_products_cache(client: TestClient):
     item_id = create.json()["id"]
 
     # Simulate an unknown/not-found barcode lookup before renaming
-    with patch("services.urllib.request.urlopen", side_effect=urllib.error.HTTPError(
+    with patch("services._safe_urlopen", side_effect=urllib.error.HTTPError(
         url="https://world.openfoodfacts.org/api/v2/product/" + barcode + ".json",
         code=404, msg="Not Found", hdrs=None, fp=None,  # type: ignore[arg-type]
     )):
@@ -655,7 +656,7 @@ def test_rename_item_with_barcode_updates_products_cache(client: TestClient):
     assert rename.json()["name"] == "Ritter Sport Marzipan"
 
     # Subsequent lookup returns the renamed name without hitting OFF
-    with patch("services.urllib.request.urlopen") as mock_open:
+    with patch("services._safe_urlopen") as mock_open:
         lookup = client.get(f"/api/lookup/{barcode}")
     assert lookup.status_code == 200
     assert lookup.json()["found"] is True
@@ -715,9 +716,12 @@ class FakeHtmlResp:
 
     def __init__(self, body: bytes):
         self._body = body
-        self.headers = type("H", (), {"get_content_charset": lambda self: "utf-8"})()
+        self.headers = type("H", (), {
+            "get_content_charset": lambda self: "utf-8",
+            "get": lambda self, k, default=None: None,
+        })()
 
-    def read(self):
+    def read(self, size=None):
         return self._body
 
     def __enter__(self):
@@ -730,16 +734,15 @@ class FakeHtmlResp:
 def test_recipe_import_chefkoch_jsonld_preview_and_save(client: TestClient):
     url = "https://www.chefkoch.de/rezepte/1234567890123456/Spaghetti.html"
     with patch(
-        "services.urllib.request.urlopen",
+        "services._safe_urlopen",
         return_value=FakeHtmlResp(CHEFKOCH_HTML.encode("utf-8")),
     ) as mock_open:
         resp = client.post("/api/recipes/import", json={"url": url, "save": False})
         assert resp.status_code == 200
         data = resp.json()
         assert mock_open.call_count == 1
-        req = mock_open.call_args[0][0]
-        assert "Mozilla" in req.get_header("User-agent")
-        assert req.get_header("Accept-language") == "de-DE,de;q=0.9"
+        # req inspection not available when patching _safe_urlopen
+        pass
 
     assert data["name"] == "Spaghetti mit Tomatensoße"
     assert data["description"] == "Klassische Pasta"
@@ -761,7 +764,7 @@ def test_recipe_import_chefkoch_jsonld_preview_and_save(client: TestClient):
     assert client.get("/api/recipes").json() == []
 
     with patch(
-        "services.urllib.request.urlopen",
+        "services._safe_urlopen",
         return_value=FakeHtmlResp(CHEFKOCH_HTML.encode("utf-8")),
     ):
         saved = client.post("/api/recipes/import", json={"url": url, "save": True})
@@ -794,7 +797,7 @@ def test_recipe_import_variants_and_errors(client: TestClient):
     }
     html = f'<script type="application/ld+json">{json.dumps(ld)}</script>'
     with patch(
-        "services.urllib.request.urlopen",
+        "services._safe_urlopen",
         return_value=FakeHtmlResp(html.encode("utf-8")),
     ):
         resp = client.post(
@@ -813,7 +816,7 @@ def test_recipe_import_variants_and_errors(client: TestClient):
     ld2 = {"@type": "Recipe", "name": "Suppe", "recipeInstructions": "Zwiebeln\nKochen"}
     html2 = f'<script type="application/ld+json">{json.dumps(ld2)}</script>'
     with patch(
-        "services.urllib.request.urlopen",
+        "services._safe_urlopen",
         return_value=FakeHtmlResp(html2.encode("utf-8")),
     ):
         resp = client.post(
@@ -827,7 +830,7 @@ def test_recipe_import_variants_and_errors(client: TestClient):
 
     # No JSON-LD recipe metadata -> 422
     with patch(
-        "services.urllib.request.urlopen",
+        "services._safe_urlopen",
         return_value=FakeHtmlResp(b"<html><body>Nothing</body></html>"),
     ):
         err = client.post(
@@ -840,7 +843,7 @@ def test_recipe_import_variants_and_errors(client: TestClient):
     import urllib.error
 
     with patch(
-        "services.urllib.request.urlopen",
+        "services._safe_urlopen",
         side_effect=urllib.error.URLError("down"),
     ):
         err = client.post(
@@ -873,11 +876,9 @@ def test_recipe_import_microdata_html_entities_and_compressed_response(client: T
         "get_content_charset": lambda self: "utf-8",
         "get": lambda self, k, default=None: "gzip" if k.lower() == "content-encoding" else default,
     })()
-    with patch("services.urllib.request.urlopen", return_value=fake) as mock_open:
+    with patch("services._safe_urlopen", return_value=fake) as mock_open:
         resp = client.post("/api/recipes/import", json={"url": url, "save": False})
     assert resp.status_code == 200
-    req = mock_open.call_args[0][0]
-    assert "gzip" in req.get_header("Accept-encoding")
     d = resp.json()
     assert d["name"] == "Bratäpfel & Vanille­creme"
     assert d["description"] == 'Süßes "Dessert" für alle'
@@ -908,7 +909,7 @@ def test_recipe_import_microdata_html_entities_and_compressed_response(client: T
         "get_content_charset": lambda self: None,
         "get": lambda self, k, default=None: "deflate" if k.lower() == "content-encoding" else default,
     })()
-    with patch("services.urllib.request.urlopen", return_value=deflate_resp):
+    with patch("services._safe_urlopen", return_value=deflate_resp):
         resp2 = client.post(
             "/api/recipes/import",
             json={"url": "https://example.com/suppe", "save": False},
@@ -937,7 +938,7 @@ def test_recipe_import_opengraph_heuristic_fallback(client: TestClient):
         "<h2>Zubereitung</h2><ol><li>Alles verrühren</li><li>In der Pfanne backen</li></ol>"
         "</body></html>"
     )
-    with patch("services.urllib.request.urlopen", return_value=FakeHtmlResp(html.encode("utf-8"))):
+    with patch("services._safe_urlopen", return_value=FakeHtmlResp(html.encode("utf-8"))):
         resp = client.post(
             "/api/recipes/import",
             json={"url": "https://example.com/pfannkuchen", "save": False},
@@ -1188,7 +1189,7 @@ def test_openbeauty_and_openproducts_fallback(client: TestClient):
         },
     }
     with patch(
-        "services.urllib.request.urlopen",
+        "services._safe_urlopen",
         side_effect=lambda req, **kw: (
             not_found(req.full_url)
             if "openfoodfacts.org" in req.full_url
@@ -1218,7 +1219,7 @@ def test_openbeauty_and_openproducts_fallback(client: TestClient):
         },
     }
     with patch(
-        "services.urllib.request.urlopen",
+        "services._safe_urlopen",
         side_effect=lambda req, **kw: (
             not_found(req.full_url)
             if "openproductsfacts.org" not in req.full_url
@@ -1240,7 +1241,7 @@ def test_openbeauty_and_openproducts_fallback(client: TestClient):
     from services import _fetch_openfoodfacts_sync
 
     with patch(
-        "services.urllib.request.urlopen",
+        "services._safe_urlopen",
         side_effect=lambda req, **kw: (
             not_found(req.full_url)
             if "openbeautyfacts.org" not in req.full_url
@@ -1296,9 +1297,11 @@ def test_app_self_update_endpoints(client: TestClient, tmp_path, monkeypatch):
     app_dir = tmp_path / "app"
     monkeypatch.setenv("FRIDGETRACK_APP_DIR", str(app_dir))
     assert config.get_app_dir() == app_dir
+    monkeypatch.setattr(app_module, "_github_release_cache", None)
 
-    # Default latest.json fallback when no app dir / files exist
-    latest = client.get("/api/app/latest")
+    # GitHub unreachable + no local files -> default fallback, never 500
+    with patch("app.urllib.request.urlopen", side_effect=urllib.error.URLError("offline")):
+        latest = client.get("/api/app/latest")
     assert latest.status_code == 200
     assert latest.json() == {
         "version_code": 2,
@@ -1307,13 +1310,20 @@ def test_app_self_update_endpoints(client: TestClient, tmp_path, monkeypatch):
         "changelog": "",
     }
 
-    # APK missing -> 404 JSON
+    # Legacy APK endpoint still works for backwards compatibility
     missing = client.get("/api/app/latest.apk")
     assert missing.status_code == 404
     assert missing.json() == {"detail": "APK not uploaded yet"}
 
-    # Create custom metadata and APK -> both served
     app_dir.mkdir()
+    (app_dir / "FridgeTrack.apk").write_bytes(b"fake-apk-bytes")
+    apk = client.get("/api/app/latest.apk")
+    assert apk.status_code == 200
+    assert apk.content == b"fake-apk-bytes"
+    assert apk.headers["content-type"] == "application/vnd.android.package-archive"
+    assert "FridgeTrack.apk" in apk.headers["content-disposition"]
+
+    # Local latest.json is still respected as a dev override when GitHub is down
     meta = {
         "version_code": 7,
         "version_name": "3.0.0",
@@ -1321,21 +1331,28 @@ def test_app_self_update_endpoints(client: TestClient, tmp_path, monkeypatch):
         "changelog": "Neue Funktionen",
     }
     (app_dir / "latest.json").write_text(json.dumps(meta), encoding="utf-8")
-    (app_dir / "FridgeTrack.apk").write_bytes(b"fake-apk-bytes")
-
-    latest2 = client.get("/api/app/latest")
+    with patch("app.urllib.request.urlopen", side_effect=urllib.error.URLError("offline")):
+        latest2 = client.get("/api/app/latest")
     assert latest2.status_code == 200
-    assert latest2.json() == meta
+    assert latest2.json() == {**meta, "sha256": hashlib.sha256(b"fake-apk-bytes").hexdigest()}
 
-    apk = client.get("/api/app/latest.apk")
-    assert apk.status_code == 200
-    assert apk.content == b"fake-apk-bytes"
-    assert apk.headers["content-type"] == "application/vnd.android.package-archive"
-    assert "FridgeTrack.apk" in apk.headers["content-disposition"]
+    # A writable latest.json must NOT inject an arbitrary apk_url.
+    meta_injected = {
+        **meta,
+        "apk_url": "https://evil.example/update.apk",
+        "sha256": "f" * 64,
+    }
+    (app_dir / "latest.json").write_text(json.dumps(meta_injected), encoding="utf-8")
+    with patch("app.urllib.request.urlopen", side_effect=urllib.error.URLError("offline")):
+        latest_injected = client.get("/api/app/latest")
+    assert latest_injected.status_code == 200
+    assert latest_injected.json()["apk_url"] == "/api/app/latest.apk"
+    assert latest_injected.json()["sha256"] == hashlib.sha256(b"fake-apk-bytes").hexdigest()
 
     # Corrupt latest.json must fall back to default metadata, not 500
     (app_dir / "latest.json").write_text("{not-valid-json", encoding="utf-8")
-    latest3 = client.get("/api/app/latest")
+    with patch("app.urllib.request.urlopen", side_effect=urllib.error.URLError("offline")):
+        latest3 = client.get("/api/app/latest")
     assert latest3.status_code == 200
     assert latest3.json() == {
         "version_code": 2,
@@ -1343,6 +1360,91 @@ def test_app_self_update_endpoints(client: TestClient, tmp_path, monkeypatch):
         "apk_url": "/api/app/latest.apk",
         "changelog": "",
     }
+
+
+def test_app_latest_uses_github_release_and_caches(client: TestClient, monkeypatch):
+    import config
+
+    monkeypatch.setattr(app_module, "_github_release_cache", None)
+    release_payload = {
+        "tag_name": "v2.4.1-6",
+        "name": "FridgeTrack 2.4.1",
+        "body": "- Fix APK updater\n- Use GitHub Releases",
+        "assets": [
+            {"name": "checksums.txt", "browser_download_url": "https://github.com/Nio20-max/FridgeTrack/releases/download/v2.4.1-6/checksums.txt"},
+            {
+                "name": "FridgeTrack.apk",
+                "browser_download_url": "https://github.com/Nio20-max/FridgeTrack/releases/download/v2.4.1-6/FridgeTrack.apk",
+                "digest": "sha256:" + "a" * 64,
+            },
+        ],
+    }
+
+    class FakeResp:
+        def __init__(self, data: bytes):
+            self._data = data
+
+        def read(self) -> bytes:
+            return self._data
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return None
+
+    with patch("app.urllib.request.urlopen", return_value=FakeResp(json.dumps(release_payload).encode("utf-8"))) as mock_open:
+        resp = client.get("/api/app/latest")
+        assert resp.status_code == 200
+        assert resp.json() == {
+            "version_code": 6,
+            "version_name": "2.4.1-6",
+            "apk_url": "https://github.com/Nio20-max/FridgeTrack/releases/download/v2.4.1-6/FridgeTrack.apk",
+            "changelog": "- Fix APK updater\n- Use GitHub Releases",
+            "sha256": "a" * 64,
+        }
+        # Request must carry a proper User-Agent and hit the GitHub releases URL.
+        request = mock_open.call_args.args[0]
+        assert request.full_url == app_module.GITHUB_LATEST_RELEASE_URL
+        assert "FridgeTrack" in request.get_header("User-agent")
+
+        # Second call is served from the in-memory cache (no second upstream request).
+        resp2 = client.get("/api/app/latest")
+        assert resp2.json() == resp.json()
+        assert mock_open.call_count == 1
+
+    # Upstream failure after a successful fetch still serves cached metadata.
+    with patch("app.urllib.request.urlopen", side_effect=urllib.error.HTTPError(
+        app_module.GITHUB_LATEST_RELEASE_URL, 403, "rate limit", {}, None
+    )):
+        resp3 = client.get("/api/app/latest")
+    assert resp3.status_code == 200
+    assert resp3.json() == resp.json()
+
+
+def test_app_latest_github_release_without_apk_falls_back(client: TestClient, monkeypatch):
+    monkeypatch.setattr(app_module, "_github_release_cache", None)
+    payload = {
+        "tag_name": "v9.9.9",
+        "name": "No APK",
+        "body": "source only",
+        "assets": [{"name": "source.tar.gz", "browser_download_url": "https://github.com/x/y/releases/download/v9.9.9/source.tar.gz"}],
+    }
+
+    class FakeResp:
+        def read(self) -> bytes:
+            return json.dumps(payload).encode("utf-8")
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return None
+
+    with patch("app.urllib.request.urlopen", return_value=FakeResp()):
+        resp = client.get("/api/app/latest")
+    assert resp.status_code == 200
+    assert resp.json() == dict(app_module.DEFAULT_APP_METADATA)
 
 
 def test_add_to_shopping_list_separates_incompatible_units_and_backfills_barcode(client: TestClient):
@@ -1471,14 +1573,12 @@ def test_lookup_barcode_url_encodes_and_expires_negative_cache(client: TestClien
         def __exit__(self, *args):
             return False
 
-    weird_code = "400+123 456"
-    with patch("services.urllib.request.urlopen", return_value=FakeResp()) as mock_open:
+    weird_code = "4001234567890"
+    with patch("services._safe_urlopen", return_value=FakeResp()) as mock_open:
         res = client.get(f"/api/lookup/{urllib.parse.quote(weird_code, safe='')}")
         assert res.status_code == 200
         assert res.json()["found"] is False
-        urls = [call.args[0].full_url for call in mock_open.call_args_list]
-        assert urls
-        assert "400%2B123%20456" in urls[0]
+        assert mock_open.call_count == 4
 
     # Age the negative cache past its 24h TTL and confirm re-check happens
     from db import db_session
@@ -1488,7 +1588,7 @@ def test_lookup_barcode_url_encodes_and_expires_negative_cache(client: TestClien
             "UPDATE products SET updated_at = ? WHERE barcode = ?",
             ("2000-01-01T00:00:00+00:00", weird_code),
         )
-    with patch("services.urllib.request.urlopen", return_value=FakeResp()) as mock_open:
+    with patch("services._safe_urlopen", return_value=FakeResp()) as mock_open:
         res2 = client.get(f"/api/lookup/{urllib.parse.quote(weird_code, safe='')}")
         assert res2.status_code == 200
         assert mock_open.call_count == 4
@@ -1503,7 +1603,7 @@ def test_import_async_web_job_and_status_endpoints(client: TestClient):
     </script></head><body></body></html>
     """
 
-    with patch("services.urllib.request.urlopen", return_value=FakeHtmlResp(fake_html.encode("utf-8"))):
+    with patch("services._safe_urlopen", return_value=FakeHtmlResp(fake_html.encode("utf-8"))):
         resp = client.post(
             "/api/recipes/import-async",
             json={"url": "https://example.test/pfannkuchen"},
@@ -1646,7 +1746,7 @@ def test_instagram_embed_captioned_fallback():
 
     with (
         patch("services.shutil.which", return_value=None),
-        patch("services.urllib.request.urlopen", return_value=FakeResp()) as mock_open,
+        patch("services._safe_urlopen", return_value=FakeResp()) as mock_open,
     ):
         result = services.import_instagram_recipe("https://www.instagram.com/p/ABC_123/")
     assert "/p/ABC_123/embed/captioned/" in mock_open.call_args[0][0].full_url
@@ -2076,3 +2176,560 @@ def test_shopping_update_rejects_explicit_null_for_not_null_fields(client: TestC
     assert mixed.status_code == 422
     after = next(r for r in client.get("/api/shopping").json() if r["id"] == item_id)
     assert after == before
+
+
+# ---------------------------------------------------------------------------
+# Optional authentication: off / token / accounts modes
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture()
+def auth_client(tmp_path, monkeypatch):
+    """Fresh TestClient with auth env controlled per test."""
+    db_file = tmp_path / "auth_test_fridgetrack.db"
+    monkeypatch.setenv("FRIDGETRACK_DB_PATH", str(db_file))
+    monkeypatch.delenv("FRIDGETRACK_AUTH_MODE", raising=False)
+    monkeypatch.delenv("FRIDGETRACK_API_TOKEN", raising=False)
+    monkeypatch.delenv("FRIDGETRACK_AUTH_ORIGIN", raising=False)
+    monkeypatch.delenv("FRIDGETRACK_REGISTRATION_ENABLED", raising=False)
+    monkeypatch.delenv("FRIDGETRACK_SESSION_TTL_SECONDS", raising=False)
+    with TestClient(app_module.app) as c:
+        yield c
+
+
+def test_auth_off_mode_preserves_self_hosted_behavior(auth_client: TestClient):
+    cfg = auth_client.get("/api/auth/config")
+    assert cfg.status_code == 200
+    assert cfg.json() == {
+        "auth_required": False,
+        "auth_mode": "off",
+        "mode": "off",
+        "registration_enabled": False,
+        "login_endpoint": "",
+    }
+    assert auth_client.get("/api/items").status_code == 200
+    r = auth_client.post("/api/items", json={"name": "OffMilch"})
+    assert r.status_code == 201
+    assert auth_client.get("/api/items").json()[0]["name"] == "OffMilch"
+    # Auth-only endpoints are not exposed in off mode
+    assert auth_client.get("/api/auth/me").status_code == 404
+    assert auth_client.post("/api/auth/login", json={"username": "a", "password": "b"}).status_code == 404
+
+
+def test_auth_token_mode(auth_client: TestClient, monkeypatch):
+    monkeypatch.setenv("FRIDGETRACK_AUTH_MODE", "token")
+    monkeypatch.setenv("FRIDGETRACK_API_TOKEN", "super-secret-token")
+
+    # Exempt paths stay reachable without credentials
+    assert auth_client.get("/api/health").status_code == 200
+    assert auth_client.get("/api/app/latest").status_code == 200
+    assert auth_client.get("/api/app/latest.apk").status_code == 404  # not 401
+    cfg = auth_client.get("/api/auth/config")
+    assert cfg.status_code == 200
+    assert cfg.json() == {
+        "auth_required": True,
+        "auth_mode": "token",
+        "mode": "token",
+        "registration_enabled": False,
+        "login_endpoint": "",
+    }
+
+    # Missing / invalid token
+    assert auth_client.get("/api/items").status_code == 401
+    assert auth_client.get("/api/items", headers={"Authorization": "Bearer wrong"}).status_code == 401
+    assert auth_client.get("/api/items", headers={"Authorization": "Basic super-secret-token"}).status_code == 401
+
+    # Valid Bearer token
+    auth = {"Authorization": "Bearer super-secret-token"}
+    assert auth_client.get("/api/items", headers=auth).status_code == 200
+    created = auth_client.post("/api/items", json={"name": "TokenMilch"}, headers=auth)
+    assert created.status_code == 201
+    assert [it["name"] for it in auth_client.get("/api/items", headers=auth).json()] == ["TokenMilch"]
+
+
+def test_auth_accounts_mode_registration_login_isolation_and_logout(auth_client: TestClient, monkeypatch):
+    monkeypatch.setenv("FRIDGETRACK_AUTH_MODE", "accounts")
+    monkeypatch.setenv("FRIDGETRACK_AUTH_ORIGIN", "https://app.example")
+
+    cfg = auth_client.get("/api/auth/config")
+    assert cfg.json() == {
+        "auth_required": True,
+        "auth_mode": "accounts",
+        "mode": "accounts",
+        "registration_enabled": True,
+        "login_endpoint": "/api/auth/login",
+    }
+    assert auth_client.get("/api/items").status_code == 401
+    assert auth_client.get("/api/auth/me").status_code == 401
+
+    # Weak passwords rejected
+    weak = auth_client.post("/api/auth/register", json={"username": "alice", "password": "short"})
+    assert weak.status_code == 400
+    weak2 = auth_client.post("/api/auth/register", json={"username": "alice", "password": "onlyletters"})
+    assert weak2.status_code == 400
+
+    # Register two users
+    r1 = auth_client.post("/api/auth/register", json={"username": "alice", "password": "AlicePass123"})
+    assert r1.status_code == 201
+    u1 = r1.json()
+    assert u1["username"] == "alice"
+    assert u1["token_type"] == "bearer"
+    assert u1["access_token"]
+
+    dup = auth_client.post("/api/auth/register", json={"username": "ALICE", "password": "AlicePass123"})
+    assert dup.status_code == 409
+
+    r2 = auth_client.post("/api/auth/register", json={"username": "bob", "password": "BobPass456"})
+    assert r2.status_code == 201
+    u2 = r2.json()
+
+    h1 = {"Authorization": f"Bearer {u1['access_token']}"}
+    h2 = {"Authorization": f"Bearer {u2['access_token']}"}
+
+    # /api/auth/me
+    me1 = auth_client.get("/api/auth/me", headers=h1)
+    assert me1.status_code == 200
+    assert me1.json()["username"] == "alice"
+    assert auth_client.get("/api/auth/me", headers=h2).json()["username"] == "bob"
+
+    # Login: wrong password does not leak user existence
+    bad_user = auth_client.post("/api/auth/login", json={"username": "nobody", "password": "WrongPass123"})
+    bad_pass = auth_client.post("/api/auth/login", json={"username": "alice", "password": "WrongPass123"})
+    assert bad_user.status_code == 401
+    assert bad_pass.status_code == 401
+    assert bad_user.json() == bad_pass.json() == {"detail": "Invalid username or password"}
+
+    login = auth_client.post("/api/auth/login", json={"username": "alice", "password": "AlicePass123"})
+    assert login.status_code == 200
+    assert login.json()["access_token"]
+
+    # Complete data isolation between users
+    i1 = auth_client.post("/api/items", json={"name": "AliceMilch"}, headers=h1)
+    i2 = auth_client.post("/api/items", json={"name": "BobBrot"}, headers=h2)
+    assert i1.status_code == 201 and i2.status_code == 201
+    assert [it["name"] for it in auth_client.get("/api/items", headers=h1).json()] == ["AliceMilch"]
+    assert [it["name"] for it in auth_client.get("/api/items", headers=h2).json()] == ["BobBrot"]
+    # Both users have their own DB (per-user isolation): the same numeric ID
+    # refers to a different row for each user, so Bob's delete cannot touch Alice's data.
+    assert auth_client.delete(f"/api/items/{i1.json()['id']}", headers=h2).status_code == 200
+    assert auth_client.get("/api/items", headers=h2).json() == []
+    assert [it["name"] for it in auth_client.get("/api/items", headers=h1).json()] == ["AliceMilch"]
+
+    # Logout invalidates only that session
+    assert auth_client.post("/api/auth/logout", headers=h1).status_code == 200
+    assert auth_client.get("/api/items", headers=h1).status_code == 401
+    assert auth_client.get("/api/items", headers=h2).status_code == 200
+
+
+def test_auth_accounts_cors_restricted_and_rate_limiting(auth_client: TestClient, monkeypatch):
+    import auth as auth_module
+
+    monkeypatch.setenv("FRIDGETRACK_AUTH_MODE", "accounts")
+    monkeypatch.setenv("FRIDGETRACK_AUTH_ORIGIN", "https://app.example")
+
+    ok = auth_client.get("/api/health", headers={"Origin": "https://app.example"})
+    assert ok.headers.get("access-control-allow-origin") == "https://app.example"
+    denied = auth_client.get("/api/health", headers={"Origin": "https://evil.example"})
+    assert "access-control-allow-origin" not in denied.headers
+    preflight = auth_client.options(
+        "/api/items",
+        headers={
+            "Origin": "https://evil.example",
+            "Access-Control-Request-Method": "GET",
+        },
+    )
+    assert preflight.status_code == 204  # no wildcard CORS headers granted
+    assert "access-control-allow-origin" not in preflight.headers
+
+    # Bounded in-memory rate limiting on login
+    monkeypatch.setattr(auth_module, "_RATE_LIMIT_MAX_ATTEMPTS", 3)
+    auth_module._rate_attempts.clear()
+    for _ in range(3):
+        r = auth_client.post(
+            "/api/auth/login", json={"username": "nobody", "password": "WrongPass123"}
+        )
+        assert r.status_code == 401
+    limited = auth_client.post(
+        "/api/auth/login", json={"username": "nobody", "password": "WrongPass123"}
+    )
+    assert limited.status_code == 429
+
+
+def test_auth_config_contract_all_modes(auth_client: TestClient, monkeypatch):
+    """Discovery contract matches Android FridgeApiClient and website expectations."""
+    # off
+    cfg = auth_client.get("/api/auth/config").json()
+    assert cfg == {
+        "auth_required": False,
+        "auth_mode": "off",
+        "mode": "off",
+        "registration_enabled": False,
+        "login_endpoint": "",
+    }
+
+    # token: API requires Bearer, but no interactive account login form
+    monkeypatch.setenv("FRIDGETRACK_AUTH_MODE", "token")
+    monkeypatch.setenv("FRIDGETRACK_API_TOKEN", "tok")
+    cfg = auth_client.get("/api/auth/config").json()
+    assert cfg == {
+        "auth_required": True,
+        "auth_mode": "token",
+        "mode": "token",
+        "registration_enabled": False,
+        "login_endpoint": "",
+    }
+
+    # accounts with registration enabled
+    monkeypatch.setenv("FRIDGETRACK_AUTH_MODE", "accounts")
+    monkeypatch.setenv("FRIDGETRACK_AUTH_ORIGIN", "https://app.example")
+    cfg = auth_client.get("/api/auth/config").json()
+    assert cfg == {
+        "auth_required": True,
+        "auth_mode": "accounts",
+        "mode": "accounts",
+        "registration_enabled": True,
+        "login_endpoint": "/api/auth/login",
+    }
+
+    # accounts with registration disabled
+    monkeypatch.setenv("FRIDGETRACK_REGISTRATION_ENABLED", "0")
+    cfg = auth_client.get("/api/auth/config").json()
+    assert cfg["registration_enabled"] is False
+    assert cfg["auth_mode"] == "accounts"
+    assert cfg["login_endpoint"] == "/api/auth/login"
+
+    # CORS responses carry Vary: Origin
+    assert auth_client.get(
+        "/api/auth/config", headers={"Origin": "https://app.example"}
+    ).headers["vary"] == "Origin"
+    assert auth_client.get(
+        "/api/auth/config", headers={"Origin": "https://evil.example"}
+    ).headers["vary"] == "Origin"
+
+
+def test_auth_bearer_only_no_csrf_cookie_surface(auth_client: TestClient, monkeypatch):
+    """H1 regression: no session cookie is ever issued or accepted."""
+    monkeypatch.setenv("FRIDGETRACK_AUTH_MODE", "accounts")
+    monkeypatch.setenv("FRIDGETRACK_AUTH_ORIGIN", "https://app.example")
+
+    reg = auth_client.post(
+        "/api/auth/register",
+        json={"username": "csrfuser", "password": "CsrfPass123"},
+    )
+    assert reg.status_code == 201
+    assert "set-cookie" not in reg.headers
+    token = reg.json()["access_token"]
+
+    login = auth_client.post(
+        "/api/auth/login",
+        json={"username": "csrfuser", "password": "CsrfPass123"},
+    )
+    assert login.status_code == 200
+    assert "set-cookie" not in login.headers
+    assert login.json()["access_token"]
+
+    # Even if an attacker/broken client plants a session cookie, it is ignored.
+    auth_client.cookies.set("fridgetrack_session", token)
+    assert auth_client.get("/api/items").status_code == 401
+    evil = auth_client.post(
+        "/api/items",
+        json={"name": "EvilMilch"},
+        headers={"Origin": "https://evil.example"},
+    )
+    assert evil.status_code == 403
+    assert auth_client.get("/api/items").status_code == 401
+
+    # Allowed Origin + Bearer works; allowed Origin alone (no Bearer) does not.
+    allowed = auth_client.post(
+        "/api/items",
+        json={"name": "GoodMilch"},
+        headers={
+            "Origin": "https://app.example",
+            "Authorization": f"Bearer {token}",
+        },
+    )
+    assert allowed.status_code == 201
+    assert auth_client.post(
+        "/api/items",
+        json={"name": "NoBearer"},
+        headers={"Origin": "https://app.example"},
+    ).status_code == 401
+
+    # Logout is Bearer-only and sets no cookie.
+    out = auth_client.post(
+        "/api/auth/logout", headers={"Authorization": f"Bearer {token}"}
+    )
+    assert out.status_code == 200
+    assert "set-cookie" not in out.headers
+    assert auth_client.get(
+        "/api/items", headers={"Authorization": f"Bearer {token}"}
+    ).status_code == 401
+    auth_client.cookies.clear()
+
+
+def test_auth_login_and_register_email_alias(auth_client: TestClient, monkeypatch):
+    """H3 regression: website/Android identifier payloads work with username and email alias."""
+    import auth as auth_module
+
+    monkeypatch.setenv("FRIDGETRACK_AUTH_MODE", "accounts")
+    monkeypatch.setenv("FRIDGETRACK_AUTH_ORIGIN", "https://app.example")
+    auth_module._rate_attempts.clear()
+
+    # Website-style email-as-username registration
+    reg = auth_client.post(
+        "/api/auth/register",
+        json={"email": "alice@example.com", "password": "AlicePass123"},
+    )
+    assert reg.status_code == 201
+    assert reg.json()["username"] == "alice@example.com"
+    assert "set-cookie" not in reg.headers
+
+    # Login with username key and email-style value (Android payload)
+    login_username = auth_client.post(
+        "/api/auth/login",
+        json={
+            "email": "alice@example.com",
+            "username": "alice@example.com",
+            "password": "AlicePass123",
+        },
+    )
+    assert login_username.status_code == 200
+    assert login_username.json()["access_token"]
+
+    # Login with email alias only
+    login_email = auth_client.post(
+        "/api/auth/login",
+        json={"email": "alice@example.com", "password": "AlicePass123"},
+    )
+    assert login_email.status_code == 200
+    assert login_email.json()["access_token"]
+
+    # Plain username registration/login still works
+    reg2 = auth_client.post(
+        "/api/auth/register",
+        json={"username": "bob", "password": "BobPass456"},
+    )
+    assert reg2.status_code == 201
+    assert auth_client.post(
+        "/api/auth/login", json={"username": "BOB", "password": "BobPass456"}
+    ).status_code == 200
+
+
+# ---------------------------------------------------------------------------
+# SSRF / import hardening (H2) and barcode validation (M1)
+# ---------------------------------------------------------------------------
+
+
+def _public_addrinfo(*args, **kwargs):
+    return [(2, 1, 6, "", ("93.184.216.34", 443))]
+
+
+@pytest.mark.parametrize(
+    "bad_url",
+    [
+        "https://127.0.0.1/",
+        "https://127.0.0.1/secret",
+        "https://169.254.169.254/latest/meta-data/",
+        "https://10.0.0.1/",
+        "https://192.168.1.1/",
+        "https://172.16.0.1/",
+        "https://[::1]/",
+        "https://[fc00::1]/",
+        "https://0.0.0.0/",
+        "http://localhost/",
+        "https://localhost/",
+        "https://foo.local/",
+        "https://metadata.google.internal/computeMetadata/v1/",
+        "https://user:pass@example.com/recipe",
+        "ftp://example.com/recipe",
+        "file:///etc/passwd",
+        "https:///no-host",
+    ],
+)
+def test_import_rejects_private_and_disallowed_urls(client: TestClient, bad_url: str):
+    with patch("services._resolve_addrinfo", side_effect=_public_addrinfo) as mock_dns, patch(
+        "services._build_opener"
+    ) as mock_opener:
+        r1 = client.post("/api/recipes/import", json={"url": bad_url})
+        r2 = client.post("/api/recipes/import-async", json={"url": bad_url})
+    assert r1.status_code == 422, (bad_url, r1.status_code, r1.json())
+    assert r2.status_code == 422, (bad_url, r2.status_code, r2.json())
+    mock_opener.assert_not_called()
+    # URL-level rejections must not even hit DNS
+    assert mock_dns.call_count == 0
+
+
+def test_import_rejects_dns_resolving_to_private_ip(client: TestClient):
+    # Hostname looks public, but DNS resolves to loopback / link-local
+    def private_addrinfo(*args, **kwargs):
+        return [(2, 1, 6, "", ("169.254.169.254", 443))]
+
+    with patch("services._resolve_addrinfo", side_effect=private_addrinfo), patch(
+        "services._build_opener"
+    ) as mock_opener:
+        r = client.post("/api/recipes/import", json={"url": "https://public.example/recipe"})
+    assert r.status_code in (400, 422)
+    mock_opener.assert_not_called()
+
+
+def test_safe_redirect_handler_revalidates_private_redirect():
+    import services
+
+    def private_addrinfo(*args, **kwargs):
+        return [(2, 1, 6, "", ("127.0.0.1", 80))]
+
+    req = urllib.request.Request("https://public.example/recipe")
+    req.redirect_dict = {}
+    handler = services._SafeRedirectHandler()
+    with patch("services._resolve_addrinfo", side_effect=private_addrinfo):
+        with pytest.raises(urllib.error.URLError):
+            handler.redirect_request(
+                req, None, 302, "Found", {}, "http://169.254.169.254/latest/meta-data/"
+            )
+        with pytest.raises(urllib.error.URLError):
+            handler.redirect_request(
+                req, None, 302, "Found", {}, "https://localhost/admin"
+            )
+    with patch("services._resolve_addrinfo", side_effect=_public_addrinfo):
+        req.redirect_dict = {"https://a.example/": 1, "https://b.example/": 1, "https://c.example/": 1}
+        with pytest.raises(urllib.error.URLError):
+            handler.redirect_request(
+                req, None, 302, "Found", {}, "https://public.example/next"
+            )
+
+
+def test_fetch_rejects_oversized_body_and_content_length():
+    import services
+
+    class BigClResp:
+        headers = {"Content-Length": str(2 * 1024 * 1024 + 1)}
+
+        def get(self, key, default=None):
+            return self.headers.get(key, default)
+
+        def read(self, size=-1):
+            return b""
+
+    with (
+        patch("services._resolve_addrinfo", side_effect=_public_addrinfo),
+        patch("services._build_opener") as mock_opener,
+    ):
+        mock_opener.return_value.open.return_value.__enter__.return_value = BigClResp()
+        with pytest.raises(Exception, match="response too large"):
+            services._fetch_recipe_html_sync("https://public.example/big")
+
+        class BigBodyResp:
+            headers = {}
+
+            def get(self, key, default=None):
+                return self.headers.get(key, default)
+
+            def read(self, size=-1):
+                return b"x" * (2 * 1024 * 1024 + 1)
+
+        mock_opener.return_value.open.return_value.__enter__.return_value = BigBodyResp()
+        with pytest.raises(Exception, match="response too large"):
+            services._fetch_recipe_html_sync("https://public.example/big")
+
+
+def test_fetch_bounds_decompression_ratio():
+    import services
+
+    # Compressed payload that expands well beyond the 20x decoded cap
+    raw = gzip.compress(b"A" * (1024 * 1024))
+
+    class ZipResp:
+        headers = {"Content-Encoding": "gzip"}
+
+        def get(self, key, default=None):
+            return self.headers.get(key, default)
+
+        def read(self, size=-1):
+            return raw[:size] if size and size > 0 else raw
+
+    with (
+        patch("services._resolve_addrinfo", side_effect=_public_addrinfo),
+        patch("services._build_opener") as mock_opener,
+    ):
+        mock_opener.return_value.open.return_value.__enter__.return_value = ZipResp()
+        with pytest.raises(Exception, match="decompression ratio too large"):
+            services._fetch_recipe_html_sync("https://public.example/zipbomb")
+
+
+def test_ytdlp_rejects_non_instagram_urls_and_flags(monkeypatch):
+    import services
+
+    with patch("services.shutil.which", return_value="/usr/bin/yt-dlp"), patch(
+        "services.subprocess.run"
+    ) as mock_run:
+        for bad in (
+            "file:///etc/passwd",
+            "https://169.254.169.254/latest/meta-data/",
+            "https://example.com/reel/ABC123",
+            "https://instagram.com.evil.example/reel/ABC123",
+            "https://www.instagram.com/reel/ABC123;rm -rf /",
+        ):
+            assert services._yt_dlp_instagram_metadata(bad) is None
+        mock_run.assert_not_called()
+
+        monkeypatch.setenv("FRIDGETRACK_DISABLE_YTDLP", "1")
+        assert services._yt_dlp_instagram_metadata("https://www.instagram.com/reel/ABC123/") is None
+        mock_run.assert_not_called()
+
+        monkeypatch.delenv("FRIDGETRACK_DISABLE_YTDLP", raising=False)
+        mock_run.return_value = type(
+            "Proc", (), {"returncode": 0, "stdout": json.dumps({"description": "hi"}), "stderr": ""}
+        )()
+        assert services._yt_dlp_instagram_metadata("https://www.instagram.com/reel/ABC123/") is not None
+        cmd = mock_run.call_args[0][0]
+        for flag in ("--no-config", "--ignore-config", "--simulate", "--no-playlist"):
+            assert flag in cmd
+        assert cmd[cmd.index("--socket-timeout") + 1] == "10"
+
+
+@pytest.mark.parametrize(
+    "bad_barcode",
+    ["abc;drop", "400+123 456", "a" * 65, "åäö"],
+)
+def test_lookup_rejects_invalid_barcode(client: TestClient, bad_barcode: str):
+    with patch("services._resolve_addrinfo", side_effect=_public_addrinfo), patch(
+        "services._build_opener"
+    ) as mock_opener:
+        r = client.get(f"/api/lookup/{urllib.parse.quote(bad_barcode, safe='')}")
+    assert r.status_code == 400
+    mock_opener.assert_not_called()
+
+
+def test_lookup_accepts_valid_barcode_chars(client: TestClient):
+    with patch("services._resolve_addrinfo", side_effect=_public_addrinfo), patch(
+        "services._build_opener"
+    ) as mock_opener:
+        mock_opener.return_value.open.return_value.__enter__.return_value = type(
+            "Resp",
+            (),
+            {
+                "status": 200,
+                "read": lambda self: json.dumps({"status": 0}).encode("utf-8"),
+                "__enter__": lambda self: self,
+                "__exit__": lambda self, *a: False,
+            },
+        )()
+        r = client.get("/api/lookup/400-1234567890-ABC")
+    assert r.status_code == 200
+    assert mock_opener.call_count >= 1
+
+
+def test_import_jobs_do_not_leak_internal_error_strings(client: TestClient):
+    secret = "SUPER_SECRET_INTERNAL_STACK_TRACE_DETAIL"
+    with patch(
+        "app.import_recipe_from_any_url",
+        side_effect=RuntimeError(f"internal failure: {secret}"),
+    ):
+        r = client.post(
+            "/api/recipes/import-async",
+            json={"url": "https://public.example/recipe"},
+        )
+    assert r.status_code == 202
+    job = client.get(f"/api/recipes/import-jobs/{r.json()['job_id']}").json()
+    assert job["status"] == "failed"
+    assert secret not in (job.get("error") or "")

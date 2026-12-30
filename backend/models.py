@@ -206,6 +206,47 @@ class RecipeServingsRequest(BaseModel):
     servings: Optional[int] = Field(default=None, ge=1)
 
 
+import ipaddress as _ipaddress
+import os
+import re as _re
+
+
+def _validate_import_url(v: str) -> str:
+    stripped = v.strip()
+    parsed = urlparse(stripped)
+    if not parsed.scheme or not parsed.netloc:
+        raise ValueError("url must be an absolute http(s) URL")
+    if parsed.username or parsed.password:
+        raise ValueError("url must not contain credentials")
+    hostname = (parsed.hostname or "").lower()
+    if not hostname:
+        raise ValueError("url must include a hostname")
+    insecure_allowed = os.environ.get("FRIDGETRACK_ALLOW_INSECURE_IMPORT", "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+        "on",
+    )
+    if parsed.scheme == "https":
+        pass
+    elif parsed.scheme == "http":
+        if not (insecure_allowed and hostname in ("localhost", "127.0.0.1", "::1")):
+            raise ValueError("only https:// URLs are allowed")
+    else:
+        raise ValueError("only http(s) URLs are allowed")
+    if hostname in ("localhost", "metadata.google.internal") or hostname.endswith(".local"):
+        raise ValueError("hostname not allowed")
+    # Reject literal IP addresses that are not globally routable (DNS rebinding / metadata SSRF)
+    try:
+        addr = _ipaddress.ip_address(hostname.strip("[]"))
+    except ValueError:
+        pass
+    else:
+        if not addr.is_global:
+            raise ValueError("hostname not allowed")
+    return stripped
+
+
 class RecipeImportRequest(BaseModel):
     url: str = Field(..., min_length=1)
     save: bool = False
@@ -213,11 +254,7 @@ class RecipeImportRequest(BaseModel):
     @field_validator("url")
     @classmethod
     def validate_url(cls, v: str) -> str:
-        stripped = v.strip()
-        parsed = urlparse(stripped)
-        if parsed.scheme not in ("http", "https") or not parsed.netloc:
-            raise ValueError("url must be an absolute http(s) URL")
-        return stripped
+        return _validate_import_url(v)
 
 
 class RecipeTextParseRequest(BaseModel):

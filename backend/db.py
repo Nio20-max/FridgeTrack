@@ -4,11 +4,64 @@ from __future__ import annotations
 
 import sqlite3
 from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterator
 
 from config import get_db_path
+
+# Per-request DB path override. Set by auth middleware in accounts mode so all
+# existing handlers (which call db_session() with no arguments) transparently
+# read/write only the authenticated user's isolated SQLite database.
+_active_db_path: ContextVar[str | None] = ContextVar("fridgetrack_active_db_path", default=None)
+
+
+def set_active_db_path(path: str | None) -> object:
+    """Set the contextvar; returns a token for reset_active_db_path."""
+    return _active_db_path.set(path)
+
+
+def reset_active_db_path(token: object) -> None:
+    _active_db_path.reset(token)  # type: ignore[arg-type]
+
+
+def resolve_db_path(db_path: str | None = None) -> str:
+    if db_path is not None:
+        return db_path
+    override = _active_db_path.get()
+    if override is not None:
+        return override
+    return get_db_path()
+
+
+def user_db_path(data_dir: str | Path, user_id: str) -> str:
+    """Path of a single user's completely isolated application database.
+
+    Trade-off: per-user files give full isolation with zero changes to the ~40
+    existing SQL handlers, at the cost of one SQLite file per account (no
+    cross-account queries, and backups must cover the users/ tree).
+    """
+    return str(Path(data_dir) / "users" / user_id / "fridgetrack.db")
+
+
+ACCOUNTS_SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS users (
+    id TEXT PRIMARY KEY,
+    username TEXT NOT NULL UNIQUE,
+    password_hash TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS sessions (
+    token_hash TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    expires_at REAL NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
+"""
 
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS items (
@@ -130,7 +183,7 @@ def utc_now_iso() -> str:
 
 
 def get_connection(db_path: str | None = None) -> sqlite3.Connection:
-    path = db_path or get_db_path()
+    path = resolve_db_path(db_path)
     if path != ":memory:":
         Path(path).parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(path, timeout=15.0, check_same_thread=False)
@@ -184,9 +237,18 @@ def _migrate(conn: sqlite3.Connection) -> None:
 
 
 def init_db(db_path: str | None = None) -> None:
-    path = db_path or get_db_path()
+    path = resolve_db_path(db_path)
     with db_session(path) as conn:
         if path != ":memory:":
             conn.execute("PRAGMA journal_mode = WAL;")
         conn.executescript(SCHEMA_SQL)
         _migrate(conn)
+
+
+def init_auth_db(db_path: str | None = None) -> None:
+    """Create the accounts registry (users + sessions) in the central DB."""
+    path = resolve_db_path(db_path)
+    with db_session(path) as conn:
+        if path != ":memory:":
+            conn.execute("PRAGMA journal_mode = WAL;")
+        conn.executescript(ACCOUNTS_SCHEMA_SQL)
