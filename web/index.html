@@ -598,6 +598,23 @@
     </div>
   </dialog>
 
+  <div id="auth-overlay" class="auth-overlay" hidden>
+    <div class="auth-card" role="dialog" aria-modal="true" aria-labelledby="auth-title">
+      <h2 id="auth-title">Anmelden</h2>
+      <form id="auth-form">
+        <div class="form-row"><label for="auth-username">Benutzername</label><input id="auth-username" type="text" autocomplete="username" required></div>
+        <div class="form-row"><label for="auth-password">Passwort</label><input id="auth-password" type="password" autocomplete="current-password" required minlength="10"></div>
+        <div class="form-row" id="auth-confirm-row" hidden><label for="auth-password2">Passwort wiederholen</label><input id="auth-password2" type="password" autocomplete="new-password" minlength="10"></div>
+        <p id="auth-error" class="auth-error muted-text" role="alert"></p>
+        <div class="auth-actions">
+          <button type="button" class="btn btn-secondary" id="auth-toggle-mode">Registrieren</button>
+          <button type="submit" class="btn btn-primary" id="auth-submit">Anmelden</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <button type="button" class="btn btn-ghost" id="btn-logout" hidden>Abmelden</button>
   <div id="toast-container" class="toast-container" aria-live="polite" aria-atomic="true"></div>
 
   <script src="vendor/html5-qrcode.min.js" defer></script>

@@ -9,8 +9,25 @@ VALID_AUTH_MODES = frozenset({"off", "token", "accounts"})
 _AUTH_ORIGIN_RE = re.compile(r"^https://[A-Za-z0-9.-]+(?::[0-9]{1,5})?$")
 
 
+def get_data_dir() -> str:
+    """Base data directory for the central DB, per-user users/ tree, and app/.
+
+    Defaults to the parent of FRIDGETRACK_DB_PATH (or '.' when unset).
+    """
+    env_dir = os.environ.get("FRIDGETRACK_DATA_DIR", "").strip()
+    if env_dir:
+        return env_dir
+    return str(Path(os.environ.get("FRIDGETRACK_DB_PATH", "./fridgetrack.db")).parent)
+
+
 def get_db_path() -> str:
-    return os.environ.get("FRIDGETRACK_DB_PATH", "./fridgetrack.db")
+    """Central SQLite DB path (single-user DB or accounts user/session registry)."""
+    explicit = os.environ.get("FRIDGETRACK_DB_PATH", "").strip()
+    if explicit:
+        return explicit
+    if not os.environ.get("FRIDGETRACK_DATA_DIR", "").strip():
+        return "./fridgetrack.db"
+    return str(Path(get_data_dir()) / "fridgetrack.db")
 
 
 def get_auth_mode() -> str:

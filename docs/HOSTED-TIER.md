@@ -10,6 +10,14 @@ mode is implemented in code but **NOT yet enabled** on the deployed single-user
 DB (`FRIDGETRACK_AUTH_MODE` unset → `off`, containing nio's real data). Section
 8 lists decisions and section 10 lists the exact remaining audit blockers.
 
+**Target deployment topology (two separate instances on `vps_big`):** the
+existing single-user DB containing real data stays **WG-only** at
+`https://fridge.agents.nikolai-linschmann.de` with
+`FRIDGETRACK_AUTH_MODE=off`; a **brand-new, separate DB** serves the public
+hosted tier at `https://fridgetrack.duckdns.org` with
+`FRIDGETRACK_AUTH_MODE=accounts`. Never switch the existing single-user DB to
+`accounts` and never expose it publicly.
+
 Original design constraint (superseded as the primary domain by nio's
 2026-12-30 decision to use `fridgetrack.duckdns.org` as the standard public
 domain pointing at `vps_big`):
@@ -151,26 +159,80 @@ not the primary domain, and is not enabled yet.
   │ Strict CORS / FRIDGETRACK_AUTH_ORIGIN (exact HTTPS      │
   │   origin, never *), OPTIONS preflight, rate limit,      │
   │   request size limit, security headers                  │
-  │ Note: backend/auth.py currently sets SameSite=lax on    │
-  │   its session cookie -> cross-site cookie NOT sent;     │
+  │ Auth is Bearer-only (no session cookie is issued);      │
   │   hosted UI MUST use Authorization: Bearer <token>     │
   └──────────────────────────┬──────────────────────────────┘
-                             │ 3. reverse proxy (loopback/WG)
-                             │    Current deployed vhost:
+                             │ 3. reverse proxy (loopback)
+                             │    Hosted: 127.0.0.1:8791
+                             │    Private WG-only vhost:
                              │    https://fridge.agents.nikolai-linschmann.de
                              │    (WG-only, 403 from internet)
                              ▼
   ┌─────────────────────────────────────────────────────────┐
-  │ FastAPI backend on 127.0.0.1:8790                       │
-  │ CURRENT DEPLOY: FRIDGETRACK_AUTH_MODE unset (= off),    │
-  │   single-user DB /var/lib/fridgetrack/fridgetrack.db    │
-  │ TARGET (blocked): FRIDGETRACK_AUTH_MODE=accounts        │
+  │ TWO separate FastAPI instances / TWO separate DBs       │
+  │ (a) PRIVATE (existing, WG-only, 127.0.0.1:8790):        │
+  │     FRIDGETRACK_AUTH_MODE=off                           │
+  │     FRIDGETRACK_DATA_DIR=/var/lib/fridgetrack           │
+  │     FRIDGETRACK_DB_PATH=/var/lib/fridgetrack/fridgetrack.db │
+  │ (b) HOSTED (new, public, 127.0.0.1:8791):               │
+  │     FRIDGETRACK_AUTH_MODE=accounts                      │
+  │     FRIDGETRACK_DATA_DIR=/var/lib/fridgetrack-hosted    │
+  │     FRIDGETRACK_DB_PATH=/var/lib/fridgetrack-hosted/fridgetrack.db │
   │  - users / sessions tables (central auth DB)            │
   │  - per-user SQLite file:                                │
   │      <data_dir>/users/<user_id>/fridgetrack.db          │
   │  - ContextVar _active_db_path isolates every request    │
+  │  - DELETE /api/auth/me erases user DB + sessions + row  │
   └─────────────────────────────────────────────────────────┘
 ```
+
+### Deployment config (copy-paste)
+
+`FRIDGETRACK_AUTH_MODE` is the single switch for enabling/disabling accounts and
+authentication (`off` | `token` | `accounts`). See
+[README.md](../README.md#authentication--deployment-modes) for the full
+self-hosted reference with all three modes.
+
+```bash
+# (a) Private WG-only instance — existing real data, NO login, unchanged DB
+FRIDGETRACK_AUTH_MODE=off \
+FRIDGETRACK_DATA_DIR=/var/lib/fridgetrack \
+FRIDGETRACK_DB_PATH=/var/lib/fridgetrack/fridgetrack.db \
+FRIDGETRACK_PORT=8790 \
+uvicorn app:app --host 127.0.0.1 --port 8790
+
+# (b) Public hosted-tier instance — brand-new separate DB, multi-user accounts
+FRIDGETRACK_AUTH_MODE=accounts \
+FRIDGETRACK_DATA_DIR=/var/lib/fridgetrack-hosted \
+FRIDGETRACK_DB_PATH=/var/lib/fridgetrack-hosted/fridgetrack.db \
+FRIDGETRACK_AUTH_ORIGIN=https://fridgetrack.duckdns.org \
+FRIDGETRACK_REGISTRATION_ENABLED=1 \
+FRIDGETRACK_PORT=8791 \
+uvicorn app:app --host 127.0.0.1 --port 8791
+```
+
+- `FRIDGETRACK_DATA_DIR` is the base for the central DB, `app/`, and the
+  `users/` tree; `FRIDGETRACK_DB_PATH` pins the central SQLite file so two
+  instances never collide even on the same host. `FRIDGETRACK_AUTH_ORIGIN`
+  must be an exact `https://host[:port]` origin (never `*`) in `accounts` mode.
+- `FRIDGETRACK_REGISTRATION_ENABLED=0` disables new sign-ups
+  (`POST /api/auth/register` → 403, `/api/auth/config` reports
+  `registration_enabled: false`) for an invite-only or closed hosted instance,
+  while existing users can still log in.
+- **Backups:** in `accounts` mode each user's application data lives in
+  `<data_dir>/users/<user_id>/fridgetrack.db` (with `-wal`/`-shm` sidecars
+  while in use). Backups **must include the entire `users/` directory** plus
+  the central `fridgetrack.db` users/sessions registry. In `off`/`token` mode
+  there is no `users/` tree; only the single DB needs backing up.
+- **Account deletion (privacy/store policy):** `DELETE /api/auth/me` with a
+  valid Bearer token deletes every session for that user, removes
+  `<data_dir>/users/<user_id>/fridgetrack.db` (and `-wal`/`-shm` if present),
+  and removes the users row; other accounts are untouched and old tokens
+  immediately return 401.
+- **Public update endpoints:** `/api/app/latest` and `/api/app/latest.apk`
+  remain reachable without a token in `accounts` mode so Android clients can
+  self-update. They serve only static metadata/APK from `FRIDGETRACK_APP_DIR`
+  and never touch any user's DB.
 
 The backend work in the current working tree already anticipates this:
 `backend/config.py` defines `FRIDGETRACK_AUTH_MODE` (`off` / `token` /
@@ -342,17 +404,22 @@ Hosted mode (`FRIDGETRACK_AUTH_MODE=accounts`):
    `sessions` table with `expires_at` (`FRIDGETRACK_SESSION_TTL_SECONDS`,
    default 86400 = 24 hours), return the raw token to the client.
 4. API client sends `Authorization: Bearer <token>` on every `/api/*` call
-   (never a cross-site cookie). **Important:** `backend/auth.py` currently also
-   sets `fridgetrack_session` with `samesite="lax"`; a `lax` cookie is *not*
-   sent on cross-site `fetch()` from `github.io` to the API host, so the
-   Bearer header is the only viable transport for the hosted UI (or change
-   cookie mode deliberately to `SameSite=None; Secure` + CSRF defense, which
-   is more fragile). Backend auth middleware resolves token hash →
-   `user_id`, calls `set_active_db_path(user_db_path(...))`, and resets the
-   ContextVar on response so every handler hits only that user's DB.
-5. **Logout / revoke:** `POST /api/auth/logout` deletes the session row;
-   client clears stored token. Expired sessions purged periodically.
-6. **Password reset:** if email is collected, tokenized reset links with short
+   (never a cross-site cookie). Auth is Bearer-only: no session cookie is
+   issued or accepted, so cookie CSRF has no surface. Backend auth middleware
+   resolves token hash → `user_id`, calls
+   `set_active_db_path(user_db_path(...))`, and resets the ContextVar in a
+   `finally` on response so every handler hits only that user's DB.
+   `/api/app/latest` and `/api/app/latest.apk` are public (no token required)
+   so Android clients can self-update; they never access a user's DB.
+5. **Logout / revoke:** `POST /api/auth/logout` deletes the current session;
+   `DELETE /api/auth/sessions` revokes all sessions for that user (all devices).
+   Client clears stored token. Expired sessions purged opportunistically.
+6. **Account deletion (privacy/store policy):** `DELETE /api/auth/me`
+   (Bearer required) deletes all sessions for that user, removes
+   `<data_dir>/users/<user_id>/fridgetrack.db` (and `-wal`/`-shm` sidecars),
+   and removes the users row; missing DB files are handled gracefully and
+   other accounts are unaffected. Old tokens subsequently return 401.
+7. **Password reset:** if email is collected, tokenized reset links with short
    TTL, single-use, hashed at rest. If no email is collected, document that
    password recovery is not possible (or require recovery codes).
 
@@ -535,12 +602,24 @@ restricted to loopback Hosts; public deployment requires
 - [x] **Supply-chain pins:** `backend/requirements.txt` exact-pinned to the
       tested environment; `.github/workflows/pages.yml` actions pinned to full
       40-char commit SHAs with `id-token: write` retained for OIDC.
-- [ ] **Enable `FRIDGETRACK_AUTH_MODE=accounts` on the deployed `vps_big` copy**
-      with an exact HTTPS `FRIDGETRACK_AUTH_ORIGIN` and migrate/replace the
-      existing unauthenticated single-user `/var/lib/fridgetrack/fridgetrack.db`
-      (currently real nio data in `off` mode). This is the primary blocker:
-      exposing the current DB publicly would leak nio's fridge, receipts, and
-      spending data.
+- [x] **Account deletion (`DELETE /api/auth/me`):** Bearer-only, deletes all
+      sessions for that user, removes `<data_dir>/users/<user_id>/fridgetrack.db`
+      (+ `-wal`/`-shm`), removes the users row; missing DB handled gracefully;
+      ContextVar reset in `finally`
+      (`test_auth_delete_me_removes_account_data_sessions_and_isolates_others`).
+- [x] **Single config switch + two-instance separation:**
+      `FRIDGETRACK_AUTH_MODE` (`off` | `token` | `accounts`),
+      `FRIDGETRACK_DATA_DIR` + `FRIDGETRACK_DB_PATH` documented in README and
+      this doc; public `/api/app/latest.apk` verified leak-free in accounts mode.
+- [ ] **Deploy TWO separate instances on `vps_big`:** keep the existing
+      single-user `/var/lib/fridgetrack/fridgetrack.db` (real nio data) WG-only
+      at `fridge.agents.nikolai-linschmann.de` with
+      `FRIDGETRACK_AUTH_MODE=off` (never expose or migrate it), and start a
+      second backend with a **new separate DB** (`FRIDGETRACK_DATA_DIR` /
+      `FRIDGETRACK_DB_PATH`) on a separate port with
+      `FRIDGETRACK_AUTH_MODE=accounts` and exact HTTPS
+      `FRIDGETRACK_AUTH_ORIGIN` for `fridgetrack.duckdns.org`. This is the
+      primary remaining deployment blocker.
 - [ ] **Deploy the hardened backend + public `fridgetrack.duckdns.org` vhost**
       from `Nio/infra` (PR #399 merged as `75480f1` but public vhost left off;
       port the remaining PR #3 security fixes too) with `forceSSL`, `enableACME`,
@@ -590,5 +669,9 @@ restricted to loopback Hosts; public deployment requires
       vs. `versionCode` mismatch (`v2.4.0` vs `versionCode 5`), and reproducible
       build for `Binaries` + `AllowedAPKSigningKeys`. Path: IzzyOnDroid first
       (developer-signed APK compatible with the in-app updater), then F-Droid main.
-- [ ] **Android transport/credential hardening** from the website/Android audit
-      (parallel fix track on Android sources).
+- [x] **Android transport/credential hardening** from the website/Android audit:
+      credentials are never attached to third-party origins, absolute `login_endpoint`
+      and APK downloads require HTTPS, and LAN cleartext is gated by the user opt-in
+      **„LAN-Klartext erlauben“** (default OFF; allows plain HTTP only for RFC1918
+      private IPs `10/8`, `172.16/12`, `192.168/16` and `*.local` mDNS hostnames)
+      instead of a static `network_security_config.xml` domain allowlist.

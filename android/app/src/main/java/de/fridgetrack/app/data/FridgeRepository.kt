@@ -79,6 +79,10 @@ class FridgeRepository(
     )
     val uiState: StateFlow<FridgeUiState> = _uiState.asStateFlow()
 
+    init {
+        apiClient.setAllowLanCleartext(_uiState.value.settings.allowLanCleartext)
+    }
+
     private var importJobPolling = false
 
     // Per-item in-flight guard for shopping quantity PUTs; prevents out-of-order writes on rapid taps.
@@ -90,15 +94,22 @@ class FridgeRepository(
 
     private fun loadSettings(): AppSettings {
         val p = prefs ?: return AppSettings()
+        val defaults = AppSettings()
         return AppSettings(
-            serverUrl = p.getString(KEY_SERVER_URL, AppSettings().serverUrl) ?: AppSettings().serverUrl,
-            apiToken = tokenCipher?.loadToken().orEmpty()
+            serverUrl = p.getString(KEY_SERVER_URL, defaults.serverUrl) ?: defaults.serverUrl,
+            apiToken = tokenCipher?.loadToken().orEmpty(),
+            allowLanCleartext = p.getBoolean(KEY_ALLOW_LAN_CLEARTEXT, defaults.allowLanCleartext),
+            serverConfigured = p.getBoolean(KEY_SERVER_CONFIGURED, false)
         )
     }
 
     private fun saveSettings(settings: AppSettings) {
         val p = prefs ?: return
-        p.edit().putString(KEY_SERVER_URL, settings.serverUrl).apply()
+        p.edit()
+            .putString(KEY_SERVER_URL, settings.serverUrl)
+            .putBoolean(KEY_ALLOW_LAN_CLEARTEXT, settings.allowLanCleartext)
+            .putBoolean(KEY_SERVER_CONFIGURED, settings.serverConfigured)
+            .apply()
         if (settings.apiToken.isBlank()) {
             tokenCipher?.clearToken()
             // Ensure no legacy plaintext token survives.
@@ -224,6 +235,7 @@ class FridgeRepository(
 
     fun updateSettings(newSettings: AppSettings) {
         saveSettings(newSettings)
+        apiClient.setAllowLanCleartext(newSettings.allowLanCleartext)
         _uiState.update { it.copy(settings = newSettings, sessionExpired = false) }
         refreshConnection()
     }
@@ -1145,5 +1157,7 @@ class FridgeRepository(
         const val PREFS_NAME = "fridgetrack_prefs"
         const val KEY_SERVER_URL = "server_url"
         const val KEY_API_TOKEN = "api_token"
+        const val KEY_ALLOW_LAN_CLEARTEXT = "allow_lan_cleartext"
+        const val KEY_SERVER_CONFIGURED = "server_configured"
     }
 }

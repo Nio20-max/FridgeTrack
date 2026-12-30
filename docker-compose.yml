@@ -1,0 +1,43 @@
+services:
+  fridgetrack:
+    build:
+      context: .
+      # Optional: enable yt-dlp for Instagram Reel recipe extraction
+      # args:
+      #   INSTALL_YT_DLP: "1"
+    container_name: fridgetrack
+    # Safe default: only reachable from this machine (loopback).
+    # For LAN access, bind to your host's LAN IP instead, e.g.
+    #   - "192.168.1.10:8790:8790"
+    # or "0.0.0.0:8790:8790" on a trusted LAN only.
+    # For public/HTTPS access, keep the loopback bind and put Caddy/Traefik in
+    # front (see docs/QUICKSTART.md); never expose auth-off mode to the internet.
+    ports:
+      - "127.0.0.1:8790:8790"
+    volumes:
+      - fridgetrack_data:/data
+    environment:
+      # off = no login (trusted LAN / reverse proxy only)
+      # token = single shared Bearer token (FRIDGETRACK_API_TOKEN required)
+      # accounts = multi-user accounts (HTTPS + FRIDGETRACK_AUTH_ORIGIN required)
+      FRIDGETRACK_AUTH_MODE: "off"
+      FRIDGETRACK_DATA_DIR: "/data"
+      FRIDGETRACK_DB_PATH: "/data/fridgetrack.db"
+
+      # --- Optional authentication settings ---
+      # FRIDGETRACK_AUTH_MODE: "accounts"
+      # FRIDGETRACK_AUTH_ORIGIN: "https://fridgetrack.example.com"
+      # FRIDGETRACK_REGISTRATION_ENABLED: "1"
+      # --- For FRIDGETRACK_AUTH_MODE=token instead (single-user) ---
+      # FRIDGETRACK_AUTH_MODE: "token"
+      # FRIDGETRACK_API_TOKEN: "replace-with-a-long-random-secret"
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8790/api/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+volumes:
+  fridgetrack_data:

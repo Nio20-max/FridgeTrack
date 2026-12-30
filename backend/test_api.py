@@ -2746,6 +2746,30 @@ def test_import_jobs_do_not_leak_internal_error_strings(client: TestClient):
 # ---------------------------------------------------------------------------
 
 
+def test_config_data_dir_and_db_path_separation(tmp_path, monkeypatch):
+    """FRIDGETRACK_DATA_DIR gives two instances separate DB/users/app trees."""
+    import config
+
+    monkeypatch.delenv("FRIDGETRACK_DB_PATH", raising=False)
+    monkeypatch.delenv("FRIDGETRACK_DATA_DIR", raising=False)
+    monkeypatch.delenv("FRIDGETRACK_APP_DIR", raising=False)
+    assert config.get_data_dir() == "."
+    assert config.get_db_path() == "./fridgetrack.db"
+
+    private_dir = tmp_path / "private"
+    hosted_dir = tmp_path / "hosted"
+    monkeypatch.setenv("FRIDGETRACK_DATA_DIR", str(private_dir))
+    assert config.get_data_dir() == str(private_dir)
+    assert config.get_db_path() == str(private_dir / "fridgetrack.db")
+    assert config.get_app_dir() == private_dir / "app"
+
+    # Explicit DB path wins over DATA_DIR for the central DB; users/ and app/
+    # live beside it so both instances stay isolated.
+    monkeypatch.setenv("FRIDGETRACK_DB_PATH", str(hosted_dir / "registry.db"))
+    assert config.get_db_path() == str(hosted_dir / "registry.db")
+    assert config.get_app_dir() == hosted_dir / "app"
+
+
 def test_h1_unknown_auth_mode_never_fails_open(tmp_path, monkeypatch):
     import config
 
@@ -2999,6 +3023,160 @@ def test_l1_user_db_path_validation_and_scrypt_strength(tmp_path):
     for bad in ("../escape", "a/b", "..", "short", "A" * 65, "abc.def", "a" * 15, "", 123):
         with pytest.raises(ValueError):
             user_db_path(tmp_path, bad)
+
+
+def test_auth_delete_me_removes_account_data_sessions_and_isolates_others(
+    auth_client: TestClient, monkeypatch
+):
+    """Privacy/store policy: DELETE /api/auth/me fully erases one user's data."""
+    from pathlib import Path
+
+    import auth as auth_module
+    import config
+    from db import _active_db_path, db_session, resolve_db_path, user_db_path
+
+    monkeypatch.setenv("FRIDGETRACK_AUTH_MODE", "accounts")
+    monkeypatch.setenv("FRIDGETRACK_AUTH_ORIGIN", "https://app.example")
+    auth_module._rate_attempts.clear()
+
+    r1 = auth_client.post(
+        "/api/auth/register", json={"username": "deletealice", "password": "AlicePass123"}
+    )
+    r2 = auth_client.post(
+        "/api/auth/register", json={"username": "keepbob", "password": "BobPass456"}
+    )
+    assert r1.status_code == 201 and r2.status_code == 201
+    alice_id, alice_token = r1.json()["user_id"], r1.json()["access_token"]
+    bob_id, bob_token = r2.json()["user_id"], r2.json()["access_token"]
+    alice_login = auth_client.post(
+        "/api/auth/login", json={"username": "deletealice", "password": "AlicePass123"}
+    )
+    assert alice_login.status_code == 200
+    alice_tokens = [alice_token, alice_login.json()["access_token"]]
+    alice_headers = [{"Authorization": f"Bearer {t}"} for t in alice_tokens]
+    bob_headers = {"Authorization": f"Bearer {bob_token}"}
+
+    assert auth_client.post("/api/items", json={"name": "AliceSecret"}, headers=alice_headers[0]).status_code == 201
+    assert auth_client.post("/api/items", json={"name": "BobBrot"}, headers=bob_headers).status_code == 201
+    alice_db = Path(user_db_path(Path(config.get_db_path()).parent, alice_id))
+    bob_db = Path(user_db_path(Path(config.get_db_path()).parent, bob_id))
+    assert alice_db.is_file() and bob_db.is_file()
+    # Simulate WAL/SHM sidecar files that SQLite leaves behind.
+    for suffix in ("-wal", "-shm"):
+        Path(str(alice_db) + suffix).write_bytes(b"sidecar")
+    with db_session(str(alice_db)) as conn:
+        assert [r["name"] for r in conn.execute("SELECT name FROM items").fetchall()] == ["AliceSecret"]
+
+    # During deletion the ContextVar must no longer point at the deleted user's DB.
+    seen_paths: list[str | None] = []
+    real_delete = auth_module._delete_user_data
+
+    def spy_delete(data_dir, user_id):
+        seen_paths.append(resolve_db_path())
+        return real_delete(data_dir, user_id)
+
+    monkeypatch.setattr(auth_module, "_delete_user_data", spy_delete)
+    resp = auth_client.delete("/api/auth/me", headers=alice_headers[0])
+    assert resp.status_code == 200
+    assert resp.json()["deleted"] is True
+    assert resp.json()["user_id"] == alice_id
+    assert seen_paths == [config.get_db_path()]
+    assert _active_db_path.get() is None  # middleware reset the ContextVar
+
+    # Alice's DB file, sidecars, and directory are gone; Bob's are untouched.
+    assert not alice_db.exists()
+    for suffix in ("-wal", "-shm"):
+        assert not Path(str(alice_db) + suffix).exists()
+    assert not alice_db.parent.exists()
+    assert bob_db.is_file()
+
+    # All of Alice's sessions (registration + login) are gone; Bob's still works.
+    with db_session(config.get_db_path()) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM users WHERE id = ?", (alice_id,)).fetchone()[0] == 0
+        assert conn.execute("SELECT COUNT(*) FROM sessions WHERE user_id = ?", (alice_id,)).fetchone()[0] == 0
+        assert conn.execute("SELECT COUNT(*) FROM users WHERE id = ?", (bob_id,)).fetchone()[0] == 1
+        assert conn.execute("SELECT COUNT(*) FROM sessions WHERE user_id = ?", (bob_id,)).fetchone()[0] >= 1
+    for headers in alice_headers:
+        assert auth_client.get("/api/items", headers=headers).status_code == 401
+        assert auth_client.get("/api/auth/me", headers=headers).status_code == 401
+    assert auth_client.get("/api/items", headers=bob_headers).json()[0]["name"] == "BobBrot"
+
+    # Re-registering the same username is possible after deletion.
+    again = auth_client.post(
+        "/api/auth/register", json={"username": "deletealice", "password": "NewAlicePass123"}
+    )
+    assert again.status_code == 201
+    assert again.json()["user_id"] != alice_id
+
+
+def test_auth_delete_me_handles_missing_user_db(auth_client: TestClient, monkeypatch):
+    """Deletion succeeds even when the per-user DB file is already absent."""
+    from pathlib import Path
+
+    import auth as auth_module
+    import config
+    from db import user_db_path
+
+    monkeypatch.setenv("FRIDGETRACK_AUTH_MODE", "accounts")
+    monkeypatch.setenv("FRIDGETRACK_AUTH_ORIGIN", "https://app.example")
+    auth_module._rate_attempts.clear()
+
+    reg = auth_client.post(
+        "/api/auth/register", json={"username": "nodbuser", "password": "NoDbPass123"}
+    )
+    assert reg.status_code == 201
+    user_id, token = reg.json()["user_id"], reg.json()["access_token"]
+    headers = {"Authorization": f"Bearer {token}"}
+    db_file = Path(user_db_path(Path(config.get_db_path()).parent, user_id))
+    assert db_file.unlink() is None
+    db_file.parent.rmdir()
+
+    resp = auth_client.delete("/api/auth/me", headers=headers)
+    assert resp.status_code == 200
+    assert resp.json()["data_removed"] is False
+    assert auth_client.get("/api/items", headers=headers).status_code == 401
+
+
+def test_auth_delete_me_not_exposed_outside_accounts_mode(auth_client: TestClient, monkeypatch):
+    monkeypatch.setenv("FRIDGETRACK_AUTH_MODE", "token")
+    monkeypatch.setenv("FRIDGETRACK_API_TOKEN", "tok")
+    assert auth_client.delete("/api/auth/me", headers={"Authorization": "Bearer tok"}).status_code == 404
+    assert auth_client.delete("/api/auth/me").status_code == 401
+
+
+def test_auth_accounts_public_app_update_endpoints_leak_no_user_data(
+    auth_client: TestClient, tmp_path, monkeypatch
+):
+    """/api/app/latest and /api/app/latest.apk stay public in accounts mode."""
+    import auth as auth_module
+
+    monkeypatch.setenv("FRIDGETRACK_AUTH_MODE", "accounts")
+    monkeypatch.setenv("FRIDGETRACK_AUTH_ORIGIN", "https://app.example")
+    app_dir = tmp_path / "app"
+    app_dir.mkdir()
+    (app_dir / "FridgeTrack.apk").write_bytes(b"APK-BYTES-NOT-USER-DATA")
+    (app_dir / "latest.json").write_text(
+        json.dumps({"version_name": "9.9.9", "apk_url": "/api/app/latest.apk"}),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("FRIDGETRACK_APP_DIR", str(app_dir))
+    auth_module._rate_attempts.clear()
+
+    reg = auth_client.post(
+        "/api/auth/register", json={"username": "appuser", "password": "AppUserPass123"}
+    )
+    assert reg.status_code == 201
+    headers = {"Authorization": f"Bearer {reg.json()['access_token']}"}
+    assert auth_client.post("/api/items", json={"name": "PrivateSecretMilk"}, headers=headers).status_code == 201
+
+    assert auth_client.get("/api/items").status_code == 401
+    latest = auth_client.get("/api/app/latest")
+    assert latest.status_code == 200
+    assert latest.json()["apk_url"] == "/api/app/latest.apk"
+    assert "PrivateSecretMilk" not in latest.text
+    apk = auth_client.get("/api/app/latest.apk")
+    assert apk.status_code == 200
+    assert apk.content == b"APK-BYTES-NOT-USER-DATA"
 
 
 # ---------------------------------------------------------------------------

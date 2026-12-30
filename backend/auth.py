@@ -477,6 +477,62 @@ def me(request: Request) -> dict[str, Any]:
     return {"user_id": row["id"], "username": row["username"], "created_at": row["created_at"]}
 
 
+def _delete_user_data(data_dir: str | Path, user_id: str) -> bool:
+    """Remove <data_dir>/users/<user_id>/fridgetrack.db (+ -wal/-shm) and its dir.
+
+    Returns True if at least one file was removed. Missing files are not an error
+    (e.g. a user whose DB was never initialized or already cleaned up).
+    """
+    db_path = Path(user_db_path(data_dir, user_id))
+    user_dir = db_path.parent
+    removed = False
+    for suffix in ("", "-wal", "-shm", "-journal"):
+        target = Path(str(db_path) + suffix)
+        try:
+            target.unlink()
+            removed = True
+        except FileNotFoundError:
+            continue
+    try:
+        user_dir.rmdir()
+    except OSError:
+        # Directory may contain unrelated files; never delete recursively.
+        pass
+    return removed
+
+
+@auth_router.delete("/me")
+def delete_me(request: Request) -> JSONResponse:
+    """Delete the authenticated account, all its sessions, and its isolated DB.
+
+    Required for privacy/store data-deletion policies. All registry writes happen
+    in a single transaction so sessions and the user row disappear together.
+    """
+    if get_auth_mode() != "accounts":
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
+    user_id = require_user(request)
+    data_dir = Path(get_db_path()).parent
+    user_db = user_db_path(data_dir, user_id)
+    # Clear the per-request ContextVar override for the duration of cleanup and
+    # always restore the middleware's token afterwards, so nothing in this
+    # request can touch the deleted user's DB file again.
+    context_token = set_active_db_path(None)
+    try:
+        with db_session(_ensure_auth_db()) as conn:
+            conn.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
+            cur = conn.execute("DELETE FROM users WHERE id = ?", (user_id,))
+            conn.commit()
+            if cur.rowcount == 0:
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="Invalid or expired session",
+                )
+        deleted_db = _delete_user_data(data_dir, user_id)
+    finally:
+        reset_active_db_path(context_token)
+    return JSONResponse({"status": "ok", "deleted": True, "user_id": user_id, "data_removed": deleted_db})
+
+
 @auth_router.post("/logout")
 def logout(request: Request) -> dict[str, Any]:
     if get_auth_mode() != "accounts":

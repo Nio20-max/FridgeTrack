@@ -7,6 +7,7 @@
 
 const API_BASE = '/api';
 const THEME_KEY = 'fridgetrack_theme';
+const AUTH_TOKEN_KEY = 'fridgetrack.app.access_token';
 const THEME_ORDER = ['system', 'light', 'dark'];
 const THEME_LABELS = { system: 'System', light: 'Hell', dark: 'Dunkel' };
 
@@ -29,6 +30,10 @@ const DAY_NAMES = ['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'];
 
 const state = {
   activeTab: 'inventory',
+  authConfig: { auth_required: false, auth_mode: 'off', mode: 'off', registration_enabled: true, login_endpoint: '/api/auth/login' },
+  authToken: (function(){ try { return sessionStorage.getItem(AUTH_TOKEN_KEY) || ''; } catch { return ''; } })(),
+  authUser: null,
+  authMode: 'off',
   items: [],
   inventoryLoading: true,
   inventoryLocation: 'all',
@@ -228,8 +233,23 @@ async function apiFetch(path, options = {}) {
   } else {
     url = `${API_BASE}${path}`;
   }
-  const config = { headers: { 'Content-Type': 'application/json', ...(options.headers || {}) }, ...options };
+  let isApi = true;
+  if (/^https?:\/\//i.test(path)) {
+    try {
+      const u = new URL(path, window.location.origin);
+      isApi = u.origin === window.location.origin && (u.pathname === '/api' || u.pathname.startsWith('/api/'));
+    } catch { isApi = false; }
+  }
+  const headers = { 'Content-Type': 'application/json', ...(options.headers || {}) };
+  if (state.authToken && isApi) headers.Authorization = 'Bearer ' + state.authToken;
+  const { headers: _h, ...rest } = options;
+  const config = { ...rest, headers };
   const res = await fetch(url, config);
+  if (res.status === 401 && state.authConfig && state.authConfig.auth_required) {
+    clearAuthToken();
+    showAuthOverlay();
+    throw new Error('Nicht angemeldet');
+  }
   if (!res.ok) {
     let msg = `HTTP ${res.status}`;
     try {
@@ -2181,8 +2201,68 @@ document.addEventListener('DOMContentLoaded', () => {
   if (tabParam && ['inventory', 'meal-plan', 'recipes', 'shopping', 'expenses', 'scan'].includes(tabParam)) {
     switchTab(tabParam);
   }
-  refreshAll().then(() => {
-    const recipeParam = params.get('recipe');
-    if (recipeParam) openRecipeDetail(recipeParam);
+  // auth helpers
+  function setAuthToken(tok){ state.authToken = tok || ''; try { if (tok) sessionStorage.setItem(AUTH_TOKEN_KEY, tok); else sessionStorage.removeItem(AUTH_TOKEN_KEY); } catch {} }
+  function clearAuthToken(){ setAuthToken(''); state.authUser = null; }
+  async function probeAuthConfig(){ try { const r = await fetch('/api/auth/config'); if (!r.ok) { state.authConfig = {auth_required:false,auth_mode:'off',mode:'off',registration_enabled:true}; return; } const j = await r.json(); state.authConfig = j || state.authConfig; state.authMode = state.authConfig.auth_mode || state.authConfig.mode || 'off'; } catch { state.authConfig = {auth_required:false,auth_mode:'off',mode:'off',registration_enabled:true}; } }
+  function showAuthOverlay(){ const o = document.getElementById('auth-overlay'); if (o) o.hidden = false; updateLogoutVisibility(); }
+  function hideAuthOverlay(){ const o = document.getElementById('auth-overlay'); if (o) o.hidden = true; updateLogoutVisibility(); }
+  async function doLogin(username, password){ const r = await apiFetch('/auth/login', {method:'POST', body: JSON.stringify({username,password})}); setAuthToken(r.access_token); state.authUser = r.user || null; hideAuthOverlay(); await refreshAll(); }
+  async function doRegister(username, password){ const r = await apiFetch('/auth/register', {method:'POST', body: JSON.stringify({username,password})}); setAuthToken(r.access_token); state.authUser = r.user || null; hideAuthOverlay(); await refreshAll(); }
+  async function doLogout(){ try { await apiFetch('/auth/logout', {method:'POST'}); } catch {} clearAuthToken(); showAuthOverlay(); }
+
+  // auth wiring
+  let authRegisterMode = false;
+  const authForm = document.getElementById('auth-form');
+  const authToggle = document.getElementById('auth-toggle-mode');
+  const authSubmit = document.getElementById('auth-submit');
+  const authConfirmRow = document.getElementById('auth-confirm-row');
+  const authError = document.getElementById('auth-error');
+  function setAuthError(msg){ if (authError) authError.textContent = msg || ''; }
+  function validateCreds(u,p){ return u && p && p.length>=10 && /[A-Za-z]/.test(p) && /\d/.test(p); }
+  if (authToggle) authToggle.addEventListener('click', () => {
+    authRegisterMode = !authRegisterMode;
+    if (authConfirmRow) authConfirmRow.hidden = !authRegisterMode;
+    if (authSubmit) authSubmit.textContent = authRegisterMode ? 'Registrieren' : 'Anmelden';
+    if (authToggle) authToggle.textContent = authRegisterMode ? 'Anmelden' : 'Registrieren';
+    setAuthError('');
   });
+  if (authForm) authForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const u = document.getElementById('auth-username').value.trim();
+    const p = document.getElementById('auth-password').value;
+    const p2 = document.getElementById('auth-password2').value;
+    setAuthError('');
+    if (!validateCreds(u,p)) { setAuthError('Benutzername/Passwort ungültig (min. 10 Zeichen, Buchstabe+Ziffer).'); return; }
+    if (authRegisterMode) {
+      if (p !== p2) { setAuthError('Passwörter stimmen nicht überein.'); return; }
+      try { await doRegister(u,p); } catch (err) { setAuthError(err.message || 'Registrierung fehlgeschlagen'); }
+    } else {
+      try { await doLogin(u,p); } catch (err) { setAuthError(err.message || 'Anmeldung fehlgeschlagen'); }
+    }
+  });
+
+  // logout button
+  const logoutBtn = document.getElementById('btn-logout');
+  if (logoutBtn) logoutBtn.addEventListener('click', async () => { await doLogout(); });
+
+  function updateLogoutVisibility(){
+    const lb = document.getElementById('btn-logout');
+    if (!lb) return;
+    const authed = !!(state.authConfig && state.authConfig.auth_required && (state.authConfig.auth_mode||state.authConfig.mode)==='accounts' && state.authToken);
+    lb.hidden = !authed;
+  }
+  // (merged into functions below)
+
+  // startup ordering
+  (async () => {
+    await probeAuthConfig();
+    const accounts = state.authConfig && state.authConfig.auth_required && (state.authConfig.auth_mode||state.authConfig.mode)==='accounts';
+    if (!accounts) { hideAuthOverlay(); await refreshAll(); const recipeParam = new URLSearchParams(window.location.search).get('recipe'); if (recipeParam) openRecipeDetail(recipeParam); return; }
+    if (!state.authToken) { showAuthOverlay(); return; }
+    try { await apiFetch('/auth/me'); hideAuthOverlay(); await refreshAll(); const recipeParam = new URLSearchParams(window.location.search).get('recipe'); if (recipeParam) openRecipeDetail(recipeParam); }
+    catch { clearAuthToken(); showAuthOverlay(); }
+  })();
+
+  // (startup IIFE handles refreshAll + recipe param)
 });
