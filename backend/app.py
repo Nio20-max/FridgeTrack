@@ -1,0 +1,1291 @@
+"""FastAPI application and API routes for FridgeTrack."""
+
+from __future__ import annotations
+
+import asyncio
+from contextlib import asynccontextmanager
+import json
+import urllib.error
+from datetime import date
+from pathlib import Path
+from typing import Any, Optional
+
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Query, status
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+
+from config import get_app_dir, get_host, get_port, get_web_dir
+from db import db_session, init_db, utc_now_iso
+from models import (
+    HealthResponse,
+    ItemAdjustRequest,
+    ItemCreate,
+    ItemUpdate,
+    MealPlanCreate,
+    MealPlanToShoppingRequest,
+    MealPlanUpdate,
+    ProductLookupResponse,
+    ReceiptCreate,
+    ReceiptParseRequest,
+    RecipeCreate,
+    RecipeImportRequest,
+    RecipeTextParseRequest,
+    RecipeServingsRequest,
+    RecipeUpdate,
+    ScanRequest,
+    ShoppingCheckoutRequest,
+    ShoppingItemCreate,
+    ShoppingItemUpdate,
+)
+from services import (
+    add_to_shopping_list,
+    adjust_item_quantity,
+    categorize_item,
+    check_and_auto_restock,
+    fetch_recipes_with_stock,
+    import_recipe_from_any_url,
+    import_recipe_from_url,
+    lookup_barcode,
+    parse_german_receipt,
+    parse_recipe_from_text,
+    serialize_item,
+    serialize_recipe_row,
+    serialize_shopping_item,
+)
+
+MEAL_TYPE_ORDER = {"breakfast": 0, "lunch": 1, "dinner": 2, "snack": 3}
+
+
+def _get_recipe_or_404(conn, recipe_id: int):
+    row = conn.execute("SELECT * FROM recipes WHERE id = ?", (recipe_id,)).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Recipe not found")
+    return row
+
+
+def _serialize_meal_plan(conn, row) -> dict[str, Any]:
+    d = dict(row)
+    recipe_id = d.get("recipe_id")
+    if recipe_id is not None:
+        rec = conn.execute(
+            "SELECT name, image_url, prep_minutes, servings FROM recipes WHERE id = ?",
+            (recipe_id,),
+        ).fetchone()
+        if rec is not None:
+            d["recipe_name"] = rec["name"]
+            d["recipe_image_url"] = rec["image_url"]
+            d["recipe_prep_minutes"] = rec["prep_minutes"]
+            d["recipe_servings"] = rec["servings"]
+        else:
+            d["recipe_name"] = None
+            d["recipe_image_url"] = None
+            d["recipe_prep_minutes"] = None
+            d["recipe_servings"] = None
+    else:
+        d["recipe_name"] = None
+        d["recipe_image_url"] = None
+        d["recipe_prep_minutes"] = None
+        d["recipe_servings"] = None
+    return d
+
+
+def _insert_recipe(conn, payload: RecipeImportRequest | RecipeCreate | dict[str, Any]) -> int:
+    """Insert a recipe (and its ingredients) from a dict-like payload."""
+    if isinstance(payload, dict):
+        get = lambda k, default=None: payload.get(k, default)  # noqa: E731
+    else:
+        get = lambda k, default=None: getattr(payload, k, default)  # noqa: E731
+
+    steps = get("steps")
+    if steps is None:
+        steps_json = "[]"
+    else:
+        steps_json = json.dumps([str(s).strip() for s in steps if str(s).strip()])
+    tags = get("tags") or []
+    tags_json = json.dumps([str(t).strip() for t in tags if str(t).strip()])
+
+    cur = conn.execute(
+        """
+        INSERT INTO recipes (
+            name, description, servings, prep_minutes, cook_minutes,
+            image_url, source_url, instructions, steps_json, tags_json, created_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            get("name").strip(),
+            get("description"),
+            int(get("servings") or 2),
+            int(get("prep_minutes") or 0),
+            int(get("cook_minutes") or 0),
+            get("image_url"),
+            get("source_url"),
+            get("instructions"),
+            steps_json,
+            tags_json,
+            utc_now_iso(),
+        ),
+    )
+    recipe_id = cur.lastrowid
+    for ing in get("ingredients") or []:
+        if isinstance(ing, dict):
+            ing_name, ing_qty, ing_unit = ing["name"], ing["quantity"], ing["unit"]
+        else:
+            ing_name, ing_qty, ing_unit = ing.name, ing.quantity, ing.unit
+        conn.execute(
+            "INSERT INTO recipe_ingredients (recipe_id, name, quantity, unit) VALUES (?, ?, ?, ?)",
+            (recipe_id, str(ing_name).strip(), float(ing_qty), str(ing_unit)),
+        )
+    return recipe_id
+
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    init_db()
+    yield
+
+
+app = FastAPI(title="FridgeTrack API", version="1.0.0", lifespan=lifespan)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=False,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+@app.get("/api/health", response_model=HealthResponse)
+def health() -> HealthResponse:
+    return HealthResponse(status="ok", version="1.0.0")
+
+
+# ---------------------------------------------------------------------------
+# App self-update
+# ---------------------------------------------------------------------------
+
+
+DEFAULT_APP_METADATA: dict[str, Any] = {
+    "version_code": 2,
+    "version_name": "2.1.0",
+    "apk_url": "/api/app/latest.apk",
+    "changelog": "",
+}
+
+
+@app.get("/api/app/latest")
+def get_latest_app() -> dict[str, Any]:
+    latest_json = get_app_dir() / "latest.json"
+    if latest_json.is_file():
+        try:
+            with latest_json.open("r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict):
+                return data
+        except (OSError, ValueError):
+            pass
+    return dict(DEFAULT_APP_METADATA)
+
+
+@app.get("/api/app/latest.apk")
+def download_latest_apk():
+    apk_path = get_app_dir() / "FridgeTrack.apk"
+    if not apk_path.is_file():
+        raise HTTPException(status_code=404, detail="APK not uploaded yet")
+    return FileResponse(
+        apk_path,
+        media_type="application/vnd.android.package-archive",
+        filename="FridgeTrack.apk",
+    )
+
+
+# ---------------------------------------------------------------------------
+# Inventory
+# ---------------------------------------------------------------------------
+
+
+@app.get("/api/items")
+def list_items(
+    location: Optional[str] = Query(default=None),
+    search: Optional[str] = Query(default=None),
+    expiring_days: Optional[int] = Query(default=None, ge=0),
+    favorites_only: bool = Query(default=False),
+) -> list[dict[str, Any]]:
+    clauses: list[str] = []
+    params: list[Any] = []
+
+    if location:
+        clauses.append("location = ?")
+        params.append(location)
+
+    if favorites_only:
+        clauses.append("is_favorite = 1")
+
+    if search:
+        like = f"%{search.strip()}%"
+        clauses.append("(name LIKE ? OR brand LIKE ? OR category LIKE ? OR barcode LIKE ?)")
+        params.extend([like, like, like, like])
+
+    where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    sql = f"""
+        SELECT * FROM items
+        {where_sql}
+        ORDER BY
+            CASE WHEN expiry_date IS NULL OR expiry_date = '' THEN 1 ELSE 0 END ASC,
+            expiry_date ASC,
+            id ASC
+    """
+    with db_session() as conn:
+        rows = conn.execute(sql, params).fetchall()
+
+    items = [serialize_item(r) for r in rows]
+
+    if expiring_days is not None:
+        today = date.today()
+        filtered = []
+        for it in items:
+            exp_str = it.get("expiry_date")
+            if not exp_str:
+                continue
+            try:
+                exp = date.fromisoformat(exp_str[:10])
+            except ValueError:
+                continue
+            if (exp - today).days <= expiring_days:
+                filtered.append(it)
+        items = filtered
+
+    return items
+
+
+@app.post("/api/items", status_code=status.HTTP_201_CREATED)
+def create_item(payload: ItemCreate) -> dict[str, Any]:
+    now = utc_now_iso()
+    category = payload.category or categorize_item(payload.name)
+    with db_session() as conn:
+        cur = conn.execute(
+            """
+            INSERT INTO items (
+                barcode, name, brand, category, quantity, unit,
+                expiry_date, location, price_cents, notes,
+                is_favorite, min_quantity, created_at, updated_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                payload.barcode,
+                payload.name.strip(),
+                payload.brand,
+                category,
+                payload.quantity,
+                payload.unit,
+                payload.expiry_date,
+                payload.location,
+                payload.price_cents,
+                payload.notes,
+                1 if payload.is_favorite else 0,
+                payload.min_quantity,
+                now,
+                now,
+            ),
+        )
+        row = conn.execute("SELECT * FROM items WHERE id = ?", (cur.lastrowid,)).fetchone()
+    return serialize_item(row)
+
+
+@app.put("/api/items/{item_id}")
+def update_item(item_id: int, payload: ItemUpdate) -> dict[str, Any]:
+    updates = payload.model_dump(exclude_unset=True)
+    if not updates:
+        with db_session() as conn:
+            row = conn.execute("SELECT * FROM items WHERE id = ?", (item_id,)).fetchone()
+            if row is None:
+                raise HTTPException(status_code=404, detail="Item not found")
+            return serialize_item(row)
+
+    updates["updated_at"] = utc_now_iso()
+    set_clause = ", ".join(f"{col} = ?" for col in updates.keys())
+    params = list(updates.values()) + [item_id]
+
+    with db_session() as conn:
+        old_row = conn.execute("SELECT * FROM items WHERE id = ?", (item_id,)).fetchone()
+        if old_row is None:
+            raise HTTPException(status_code=404, detail="Item not found")
+        cur = conn.execute(f"UPDATE items SET {set_clause} WHERE id = ?", params)
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Item not found")
+        row = conn.execute("SELECT * FROM items WHERE id = ?", (item_id,)).fetchone()
+        if "quantity" in updates and row["quantity"] < old_row["quantity"]:
+            check_and_auto_restock(conn, row)
+
+        # Renaming a scanned item teaches the products cache so future scans
+        # of the same barcode reuse the user's preferred name.
+        barcode = (row["barcode"] or "").strip()
+        if barcode and ("name" in updates or "barcode" in updates):
+            conn.execute(
+                """
+                INSERT INTO products (
+                    barcode, found, name, brand, category, unit, image_url, updated_at
+                )
+                VALUES (?, 1, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(barcode) DO UPDATE SET
+                    found = 1,
+                    name = excluded.name,
+                    brand = excluded.brand,
+                    category = excluded.category,
+                    unit = excluded.unit,
+                    image_url = COALESCE(products.image_url, excluded.image_url),
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    barcode,
+                    row["name"],
+                    row["brand"],
+                    row["category"],
+                    row["unit"],
+                    None,
+                    utc_now_iso(),
+                ),
+            )
+    return serialize_item(row)
+
+
+@app.delete("/api/items/{item_id}")
+def delete_item(item_id: int) -> dict[str, Any]:
+    with db_session() as conn:
+        cur = conn.execute("DELETE FROM items WHERE id = ?", (item_id,))
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Item not found")
+    return {"deleted": True, "id": item_id}
+
+
+@app.post("/api/items/{item_id}/adjust")
+def adjust_item(item_id: int, payload: ItemAdjustRequest) -> dict[str, Any]:
+    with db_session() as conn:
+        res = adjust_item_quantity(
+            conn,
+            item_id=item_id,
+            delta=payload.delta,
+            auto_add_to_shopping=payload.auto_add_to_shopping,
+        )
+    if res is None:
+        raise HTTPException(status_code=404, detail="Item not found")
+    return res
+
+
+# ---------------------------------------------------------------------------
+# Barcode / QR Lookup & Scan
+# ---------------------------------------------------------------------------
+
+
+@app.get("/api/lookup/{barcode}", response_model=ProductLookupResponse)
+async def lookup_product(barcode: str) -> ProductLookupResponse:
+    with db_session() as conn:
+        data = await lookup_barcode(conn, barcode)
+    return ProductLookupResponse(**data)
+
+
+@app.post("/api/scan")
+async def scan_code(payload: ScanRequest) -> dict[str, Any]:
+    code = payload.code.strip()
+    upper = code.upper()
+
+    if upper == "FRIDGE:MODE:IN":
+        return {"action": "mode_change", "mode": "in", "message": "Modus: Einlagern"}
+    if upper == "FRIDGE:MODE:OUT":
+        return {"action": "mode_change", "mode": "out", "message": "Modus: Entnehmen"}
+
+    if payload.mode == "in":
+        expiry_date = (payload.expiry_date or "").strip() or None
+        with db_session() as conn:
+            existing = conn.execute(
+                """
+                SELECT * FROM items
+                WHERE barcode = ? AND (expiry_date IS ? OR (expiry_date = '' AND ? IS NULL))
+                ORDER BY id ASC LIMIT 1
+                """,
+                (code, expiry_date, expiry_date),
+            ).fetchone()
+
+            if existing is not None:
+                now = utc_now_iso()
+                new_qty = existing["quantity"] + payload.quantity
+                conn.execute(
+                    "UPDATE items SET quantity = ?, updated_at = ? WHERE id = ?",
+                    (new_qty, now, existing["id"]),
+                )
+                row = conn.execute("SELECT * FROM items WHERE id = ?", (existing["id"],)).fetchone()
+                return {"action": "incremented", "item": serialize_item(row)}
+
+            name = payload.name
+            brand = None
+            category = None
+            unit = "Stk"
+            if not name:
+                product = await lookup_barcode(conn, code)
+                if product.get("found") and product.get("name"):
+                    name = product["name"]
+                    brand = product.get("brand")
+                    category = product.get("category")
+                    unit = product.get("unit") or "Stk"
+                else:
+                    name = f"Artikel {code}"
+
+            if not category:
+                category = categorize_item(name)
+
+            now = utc_now_iso()
+            cur = conn.execute(
+                """
+                INSERT INTO items (
+                    barcode, name, brand, category, quantity, unit,
+                    expiry_date, location, created_at, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    code,
+                    name,
+                    brand,
+                    category,
+                    payload.quantity,
+                    unit,
+                    expiry_date,
+                    payload.location,
+                    now,
+                    now,
+                ),
+            )
+            row = conn.execute("SELECT * FROM items WHERE id = ?", (cur.lastrowid,)).fetchone()
+            return {"action": "created", "item": serialize_item(row)}
+
+    # mode == "out" (FEFO)
+    with db_session() as conn:
+        rows = conn.execute(
+            """
+            SELECT * FROM items
+            WHERE barcode = ? AND quantity > 0
+            ORDER BY
+                CASE WHEN expiry_date IS NULL OR expiry_date = '' THEN 1 ELSE 0 END ASC,
+                expiry_date ASC,
+                id ASC
+            """,
+            (code,),
+        ).fetchall()
+
+        if not rows:
+            raise HTTPException(status_code=404, detail=f"No inventory item found for barcode {code}")
+
+        remaining_to_take = payload.quantity
+        last_item = None
+        removed_ids: list[int] = []
+        shopping_item = None
+
+        for row in rows:
+            if remaining_to_take <= 0:
+                break
+            take = min(row["quantity"], remaining_to_take)
+            remaining_to_take -= take
+            res = adjust_item_quantity(
+                conn,
+                item_id=row["id"],
+                delta=-take,
+                auto_add_to_shopping=payload.auto_add_to_shopping,
+            )
+            if res:
+                if res["deleted"]:
+                    removed_ids.append(row["id"])
+                    if res["shopping_item"]:
+                        shopping_item = res["shopping_item"]
+                else:
+                    last_item = res["item"]
+
+        return {
+            "action": "removed" if removed_ids and last_item is None else "decremented",
+            "item": last_item,
+            "removed_ids": removed_ids,
+            "shopping_item": shopping_item,
+        }
+
+
+# ---------------------------------------------------------------------------
+# Shopping List
+# ---------------------------------------------------------------------------
+
+
+@app.get("/api/shopping")
+def list_shopping() -> list[dict[str, Any]]:
+    with db_session() as conn:
+        rows = conn.execute(
+            "SELECT * FROM shopping_items ORDER BY checked ASC, id DESC"
+        ).fetchall()
+    return [serialize_shopping_item(r) for r in rows]
+
+
+@app.post("/api/shopping", status_code=status.HTTP_201_CREATED)
+def create_shopping_item(payload: ShoppingItemCreate) -> dict[str, Any]:
+    now = utc_now_iso()
+    category = payload.category or categorize_item(payload.name)
+    with db_session() as conn:
+        cur = conn.execute(
+            """
+            INSERT INTO shopping_items (name, barcode, quantity, unit, category, checked, notes, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                payload.name.strip(),
+                payload.barcode,
+                payload.quantity,
+                payload.unit,
+                category,
+                1 if payload.checked else 0,
+                payload.notes,
+                now,
+            ),
+        )
+        row = conn.execute("SELECT * FROM shopping_items WHERE id = ?", (cur.lastrowid,)).fetchone()
+    return serialize_shopping_item(row)
+
+
+@app.put("/api/shopping/{item_id}")
+def update_shopping_item(item_id: int, payload: ShoppingItemUpdate) -> dict[str, Any]:
+    updates = payload.model_dump(exclude_unset=True)
+    if "checked" in updates and updates["checked"] is not None:
+        updates["checked"] = 1 if updates["checked"] else 0
+
+    if not updates:
+        with db_session() as conn:
+            row = conn.execute("SELECT * FROM shopping_items WHERE id = ?", (item_id,)).fetchone()
+            if row is None:
+                raise HTTPException(status_code=404, detail="Shopping item not found")
+            return serialize_shopping_item(row)
+
+    set_clause = ", ".join(f"{col} = ?" for col in updates.keys())
+    params = list(updates.values()) + [item_id]
+    with db_session() as conn:
+        cur = conn.execute(f"UPDATE shopping_items SET {set_clause} WHERE id = ?", params)
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Shopping item not found")
+        row = conn.execute("SELECT * FROM shopping_items WHERE id = ?", (item_id,)).fetchone()
+    return serialize_shopping_item(row)
+
+
+@app.delete("/api/shopping/{item_id}")
+def delete_shopping_item(item_id: int) -> dict[str, Any]:
+    with db_session() as conn:
+        cur = conn.execute("DELETE FROM shopping_items WHERE id = ?", (item_id,))
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Shopping item not found")
+    return {"deleted": True, "id": item_id}
+
+
+@app.post("/api/shopping/checkout")
+def checkout_shopping(payload: Optional[ShoppingCheckoutRequest] = None) -> dict[str, Any]:
+    req = payload or ShoppingCheckoutRequest()
+    now = utc_now_iso()
+    moved_items: list[dict[str, Any]] = []
+    receipt_id: Optional[int] = None
+
+    with db_session() as conn:
+        checked_rows = conn.execute(
+            "SELECT * FROM shopping_items WHERE checked = 1 ORDER BY id ASC"
+        ).fetchall()
+
+        for srow in checked_rows:
+            cur = conn.execute(
+                """
+                INSERT INTO items (
+                    barcode, name, category, quantity, unit, location, notes, created_at, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    srow["barcode"],
+                    srow["name"],
+                    srow["category"] or categorize_item(srow["name"]),
+                    srow["quantity"],
+                    srow["unit"],
+                    req.location,
+                    srow["notes"],
+                    now,
+                    now,
+                ),
+            )
+            inv_row = conn.execute("SELECT * FROM items WHERE id = ?", (cur.lastrowid,)).fetchone()
+            moved_items.append(serialize_item(inv_row))
+
+        if checked_rows and (req.store is not None or req.total_cents is not None):
+            cur = conn.execute(
+                """
+                INSERT INTO receipts (store, receipt_date, total_cents, created_at)
+                VALUES (?, ?, ?, ?)
+                """,
+                (
+                    req.store or "Einkauf",
+                    date.today().isoformat(),
+                    req.total_cents or 0,
+                    now,
+                ),
+            )
+            receipt_id = cur.lastrowid
+            for srow in checked_rows:
+                conn.execute(
+                    """
+                    INSERT INTO receipt_items (receipt_id, name, category, quantity, price_cents)
+                    VALUES (?, ?, ?, ?, 0)
+                    """,
+                    (
+                        receipt_id,
+                        srow["name"],
+                        srow["category"] or categorize_item(srow["name"]),
+                        srow["quantity"],
+                    ),
+                )
+
+        conn.execute("DELETE FROM shopping_items WHERE checked = 1")
+
+    return {
+        "moved_count": len(moved_items),
+        "items": moved_items,
+        "receipt_id": receipt_id,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Recipes
+# ---------------------------------------------------------------------------
+
+
+@app.get("/api/recipes")
+def list_recipes(sort: Optional[str] = Query(default=None)) -> list[dict[str, Any]]:
+    with db_session() as conn:
+        return fetch_recipes_with_stock(conn, sort=sort)
+
+
+@app.post("/api/recipes/import")
+async def import_recipe(payload: RecipeImportRequest) -> dict[str, Any]:
+    try:
+        parsed = await import_recipe_from_url(payload.url)
+    except urllib.error.HTTPError as exc:
+        raise HTTPException(status_code=400, detail=f"Could not fetch URL (HTTP {exc.code})") from exc
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        raise HTTPException(status_code=400, detail=f"Could not fetch URL: {exc}") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    if not payload.save:
+        return parsed
+
+    with db_session() as conn:
+        recipe_id = _insert_recipe(conn, parsed)
+        row = _get_recipe_or_404(conn, recipe_id)
+        return serialize_recipe_row(conn, row)
+
+
+def _update_import_job(
+    job_id: int,
+    *,
+    status_value: str,
+    recipe_id: Optional[int] = None,
+    recipe_name: Optional[str] = None,
+    error: Optional[str] = None,
+) -> None:
+    with db_session() as conn:
+        conn.execute(
+            """
+            UPDATE import_jobs
+            SET status = ?, recipe_id = ?, recipe_name = ?, error = ?, updated_at = ?
+            WHERE id = ?
+            """,
+            (status_value, recipe_id, recipe_name, error, utc_now_iso(), job_id),
+        )
+
+
+def _run_import_job(job_id: int, url: str, source_type: str) -> None:
+    """Background worker: extract recipe and record the outcome on import_jobs."""
+    del source_type
+    _update_import_job(job_id, status_value="processing")
+    try:
+        parsed = asyncio.run(import_recipe_from_any_url(url))
+        with db_session() as conn:
+            recipe_id = _insert_recipe(conn, parsed)
+        _update_import_job(
+            job_id,
+            status_value="done",
+            recipe_id=recipe_id,
+            recipe_name=parsed.get("name"),
+        )
+    except urllib.error.HTTPError as exc:
+        _update_import_job(job_id, status_value="failed", error=f"HTTP {exc.code}")
+    except Exception as exc:
+        _update_import_job(job_id, status_value="failed", error=str(exc))
+
+
+@app.post("/api/recipes/import-async", status_code=status.HTTP_202_ACCEPTED)
+def import_recipe_async(payload: RecipeImportRequest, background_tasks: BackgroundTasks) -> dict[str, Any]:
+    url = payload.url.strip()
+    from services import _is_instagram_url
+
+    source_type = "instagram" if _is_instagram_url(url) else "web"
+    now = utc_now_iso()
+    with db_session() as conn:
+        cur = conn.execute(
+            """
+            INSERT INTO import_jobs (url, status, source_type, created_at, updated_at)
+            VALUES (?, 'pending', ?, ?, ?)
+            """,
+            (url, source_type, now, now),
+        )
+        job_id = int(cur.lastrowid)
+    background_tasks.add_task(_run_import_job, job_id, url, source_type)
+    return {"job_id": job_id, "status": "pending", "url": url}
+
+
+@app.get("/api/recipes/import-jobs")
+def list_import_jobs() -> list[dict[str, Any]]:
+    with db_session() as conn:
+        rows = conn.execute(
+            "SELECT * FROM import_jobs ORDER BY id DESC LIMIT 20"
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+@app.get("/api/recipes/import-jobs/{job_id}")
+def get_import_job(job_id: int) -> dict[str, Any]:
+    with db_session() as conn:
+        row = conn.execute(
+            "SELECT * FROM import_jobs WHERE id = ?", (job_id,)
+        ).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Import job not found")
+    return dict(row)
+
+
+@app.post("/api/recipes/parse-text")
+def parse_recipe_text(payload: RecipeTextParseRequest) -> dict[str, Any]:
+    try:
+        return parse_recipe_from_text(payload.raw_text)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@app.post("/api/recipes", status_code=status.HTTP_201_CREATED)
+def create_recipe(payload: RecipeCreate) -> dict[str, Any]:
+    with db_session() as conn:
+        recipe_id = _insert_recipe(conn, payload)
+        row = _get_recipe_or_404(conn, recipe_id)
+        return serialize_recipe_row(conn, row)
+
+
+@app.get("/api/recipes/{recipe_id}")
+def get_recipe(recipe_id: int) -> dict[str, Any]:
+    with db_session() as conn:
+        row = _get_recipe_or_404(conn, recipe_id)
+        result = serialize_recipe_row(conn, row)
+        inv_names = [
+            r["name"].lower()
+            for r in conn.execute("SELECT name FROM items WHERE quantity > 0").fetchall()
+        ]
+        in_stock = 0
+        for ing in result["ingredients"]:
+            ing_lower = ing["name"].lower()
+            matched = any(
+                (ing_lower in inv_name) or (len(inv_name) >= 3 and inv_name in ing_lower)
+                for inv_name in inv_names
+            )
+            ing["in_stock"] = matched
+            if matched:
+                in_stock += 1
+        total = len(result["ingredients"])
+        result["match_percent"] = round((in_stock / total) * 100) if total else 0
+        result["missing_count"] = total - in_stock
+        return result
+
+
+@app.put("/api/recipes/{recipe_id}")
+def update_recipe(recipe_id: int, payload: RecipeUpdate) -> dict[str, Any]:
+    updates = payload.model_dump(exclude_unset=True)
+    ingredients = updates.pop("ingredients", None)
+    steps = updates.pop("steps", None)
+    tags = updates.pop("tags", None)
+    if steps is not None:
+        updates["steps_json"] = json.dumps([str(s).strip() for s in steps if str(s).strip()])
+    if tags is not None:
+        updates["tags_json"] = json.dumps([str(t).strip() for t in tags if str(t).strip()])
+
+    with db_session() as conn:
+        _get_recipe_or_404(conn, recipe_id)
+        if updates:
+            set_clause = ", ".join(f"{col} = ?" for col in updates.keys())
+            params = list(updates.values()) + [recipe_id]
+            conn.execute(f"UPDATE recipes SET {set_clause} WHERE id = ?", params)
+
+        if ingredients is not None:
+            conn.execute("DELETE FROM recipe_ingredients WHERE recipe_id = ?", (recipe_id,))
+            for ing in ingredients:
+                conn.execute(
+                    "INSERT INTO recipe_ingredients (recipe_id, name, quantity, unit) VALUES (?, ?, ?, ?)",
+                    (recipe_id, ing["name"].strip(), ing["quantity"], ing["unit"]),
+                )
+
+        row = _get_recipe_or_404(conn, recipe_id)
+        return serialize_recipe_row(conn, row)
+
+
+@app.delete("/api/recipes/{recipe_id}")
+def delete_recipe(recipe_id: int) -> dict[str, Any]:
+    with db_session() as conn:
+        cur = conn.execute("DELETE FROM recipes WHERE id = ?", (recipe_id,))
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Recipe not found")
+    return {"deleted": True, "id": recipe_id}
+
+
+def _scaled_ingredients(conn, row, servings: Optional[int]) -> list[dict[str, Any]]:
+    base = float(row["servings"]) if row["servings"] else 1.0
+    factor = (float(servings) / base) if servings else 1.0
+    ing_rows = conn.execute(
+        "SELECT name, quantity, unit FROM recipe_ingredients WHERE recipe_id = ? ORDER BY id ASC",
+        (row["id"],),
+    ).fetchall()
+    return [
+        {
+            "name": ing["name"],
+            "quantity": float(ing["quantity"]) * factor,
+            "unit": ing["unit"],
+        }
+        for ing in ing_rows
+    ]
+
+
+@app.post("/api/recipes/{recipe_id}/add-missing")
+def add_missing_recipe_ingredients(
+    recipe_id: int, payload: Optional[RecipeServingsRequest] = None
+) -> dict[str, Any]:
+    with db_session() as conn:
+        row = _get_recipe_or_404(conn, recipe_id)
+        servings = (payload.servings if payload else None) or row["servings"]
+        scaled = _scaled_ingredients(conn, row, servings)
+        inv_names = [
+            r["name"].lower()
+            for r in conn.execute("SELECT name FROM items WHERE quantity > 0").fetchall()
+        ]
+
+        added: list[dict[str, Any]] = []
+        for ing in scaled:
+            ing_lower = ing["name"].lower()
+            in_stock = any(
+                (ing_lower in inv_name) or (len(inv_name) >= 3 and inv_name in ing_lower)
+                for inv_name in inv_names
+            )
+            if not in_stock:
+                qty = ing["quantity"]
+                shopping_qty = max(1, int(round(qty)))
+                s_item = add_to_shopping_list(
+                    conn,
+                    name=ing["name"],
+                    quantity=shopping_qty,
+                    unit=ing["unit"],
+                    category=categorize_item(ing["name"]),
+                )
+                added.append(s_item)
+
+    return {"added_count": len(added), "items": added, "servings": servings}
+
+
+@app.post("/api/recipes/{recipe_id}/cook")
+def cook_recipe(recipe_id: int, payload: Optional[RecipeServingsRequest] = None) -> dict[str, Any]:
+    with db_session() as conn:
+        row = _get_recipe_or_404(conn, recipe_id)
+        servings = (payload.servings if payload else None) or row["servings"]
+        scaled = _scaled_ingredients(conn, row, servings)
+        inv_rows = conn.execute(
+            """
+            SELECT * FROM items
+            WHERE quantity > 0
+            ORDER BY
+                CASE WHEN expiry_date IS NULL OR expiry_date = '' THEN 1 ELSE 0 END ASC,
+                expiry_date ASC,
+                id ASC
+            """
+        ).fetchall()
+        # Track the remaining quantity of each inventory row during this cook run
+        # so a second ingredient matching the same row cannot over-decrement or
+        # try to adjust an already-deleted row.
+        remaining_qty: dict[int, int] = {r["id"]: int(r["quantity"]) for r in inv_rows}
+
+        decremented: list[str] = []
+        for ing in scaled:
+            ing_lower = ing["name"].lower()
+            match_row = next(
+                (
+                    r
+                    for r in inv_rows
+                    if remaining_qty.get(r["id"], 0) > 0
+                    and (
+                        (ing_lower in r["name"].lower())
+                        or (len(r["name"]) >= 3 and r["name"].lower() in ing_lower)
+                    )
+                ),
+                None,
+            )
+            if match_row is None:
+                continue
+            factor = float(servings) / float(row["servings"] or 1)
+            delta = min(remaining_qty[match_row["id"]], max(1, int(round(factor))))
+            if delta <= 0:
+                continue
+            adjust_item_quantity(
+                conn,
+                item_id=match_row["id"],
+                delta=-delta,
+                auto_add_to_shopping=False,
+            )
+            remaining_qty[match_row["id"]] -= delta
+            decremented.append(match_row["name"])
+
+    return {"cooked": row["name"], "decremented_items": decremented, "servings": servings}
+
+
+# ---------------------------------------------------------------------------
+# Meal Plan (Essensplan)
+# ---------------------------------------------------------------------------
+
+
+def _meal_plan_query(conn, start: Optional[str] = None, end: Optional[str] = None):
+    clauses: list[str] = []
+    params: list[Any] = []
+    if start:
+        clauses.append("plan_date >= ?")
+        params.append(start)
+    if end:
+        clauses.append("plan_date <= ?")
+        params.append(end)
+    where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    rows = conn.execute(
+        f"SELECT * FROM meal_plans {where_sql} ORDER BY plan_date ASC, id ASC", params
+    ).fetchall()
+    entries = [_serialize_meal_plan(conn, r) for r in rows]
+    entries.sort(
+        key=lambda e: (
+            e["plan_date"],
+            MEAL_TYPE_ORDER.get(e["meal_type"], 99),
+            e["id"],
+        )
+    )
+    return entries
+
+
+@app.get("/api/meal-plan")
+def list_meal_plan(
+    start: Optional[str] = Query(default=None),
+    end: Optional[str] = Query(default=None),
+) -> list[dict[str, Any]]:
+    with db_session() as conn:
+        return _meal_plan_query(conn, start, end)
+
+
+@app.post("/api/meal-plan", status_code=status.HTTP_201_CREATED)
+def create_meal_plan(payload: MealPlanCreate) -> dict[str, Any]:
+    with db_session() as conn:
+        if payload.recipe_id is not None:
+            _get_recipe_or_404(conn, payload.recipe_id)
+        cur = conn.execute(
+            """
+            INSERT INTO meal_plans (
+                plan_date, meal_type, recipe_id, custom_title, servings, notes, created_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                payload.plan_date,
+                payload.meal_type,
+                payload.recipe_id,
+                payload.custom_title,
+                payload.servings,
+                payload.notes,
+                utc_now_iso(),
+            ),
+        )
+        row = conn.execute("SELECT * FROM meal_plans WHERE id = ?", (cur.lastrowid,)).fetchone()
+        return _serialize_meal_plan(conn, row)
+
+
+@app.put("/api/meal-plan/{entry_id}")
+def update_meal_plan(entry_id: int, payload: MealPlanUpdate) -> dict[str, Any]:
+    updates = payload.model_dump(exclude_unset=True)
+    with db_session() as conn:
+        exists = conn.execute("SELECT id FROM meal_plans WHERE id = ?", (entry_id,)).fetchone()
+        if exists is None:
+            raise HTTPException(status_code=404, detail="Meal plan entry not found")
+        if updates.get("recipe_id") is not None:
+            _get_recipe_or_404(conn, updates["recipe_id"])
+
+        if updates:
+            set_clause = ", ".join(f"{col} = ?" for col in updates.keys())
+            params = list(updates.values()) + [entry_id]
+            conn.execute(f"UPDATE meal_plans SET {set_clause} WHERE id = ?", params)
+        row = conn.execute("SELECT * FROM meal_plans WHERE id = ?", (entry_id,)).fetchone()
+        return _serialize_meal_plan(conn, row)
+
+
+@app.delete("/api/meal-plan/{entry_id}")
+def delete_meal_plan(entry_id: int) -> dict[str, Any]:
+    with db_session() as conn:
+        cur = conn.execute("DELETE FROM meal_plans WHERE id = ?", (entry_id,))
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Meal plan entry not found")
+    return {"deleted": True, "id": entry_id}
+
+
+@app.post("/api/meal-plan/to-shopping")
+def meal_plan_to_shopping(payload: MealPlanToShoppingRequest) -> dict[str, Any]:
+    with db_session() as conn:
+        entries = conn.execute(
+            """
+            SELECT * FROM meal_plans
+            WHERE plan_date >= ? AND plan_date <= ? AND recipe_id IS NOT NULL
+            ORDER BY plan_date ASC, id ASC
+            """,
+            (payload.start, payload.end),
+        ).fetchall()
+        inv_names = [
+            r["name"].lower()
+            for r in conn.execute("SELECT name FROM items WHERE quantity > 0").fetchall()
+        ]
+        # Aggregate missing ingredients across all planned entries before rounding.
+        aggregated: dict[
+            tuple[str, str], dict[str, Any]
+        ] = {}
+        for entry in entries:
+            recipe = conn.execute(
+                "SELECT * FROM recipes WHERE id = ?", (entry["recipe_id"],)
+            ).fetchone()
+            if recipe is None:
+                continue
+            base = float(recipe["servings"]) if recipe["servings"] else 1.0
+            factor = float(entry["servings"]) / base
+            ing_rows = conn.execute(
+                "SELECT name, quantity, unit FROM recipe_ingredients WHERE recipe_id = ? ORDER BY id ASC",
+                (recipe["id"],),
+            ).fetchall()
+            for ing in ing_rows:
+                ing_lower = ing["name"].lower()
+                in_stock = any(
+                    (ing_lower in inv_name) or (len(inv_name) >= 3 and inv_name in ing_lower)
+                    for inv_name in inv_names
+                )
+                if in_stock:
+                    continue
+                key = (ing["name"].lower().strip(), (ing["unit"] or "").lower().strip())
+                bucket = aggregated.get(key)
+                if bucket is None:
+                    bucket = {
+                        "name": ing["name"].strip(),
+                        "unit": ing["unit"] or "Stk",
+                        "total_qty": 0.0,
+                    }
+                    aggregated[key] = bucket
+                bucket["total_qty"] += float(ing["quantity"]) * factor
+
+        added: list[dict[str, Any]] = []
+        for bucket in aggregated.values():
+            s_item = add_to_shopping_list(
+                conn,
+                name=bucket["name"],
+                quantity=max(1, int(round(bucket["total_qty"]))),
+                unit=bucket["unit"],
+                category=categorize_item(bucket["name"]),
+            )
+            added.append(s_item)
+    return {"added": len(added), "items": added}
+
+
+# ---------------------------------------------------------------------------
+# Receipts & Cost Tracking
+# ---------------------------------------------------------------------------
+
+
+@app.post("/api/receipts/parse")
+def parse_receipt(payload: ReceiptParseRequest) -> dict[str, Any]:
+    return parse_german_receipt(payload.raw_text)
+
+
+@app.get("/api/receipts")
+def list_receipts(month: Optional[str] = Query(default=None)) -> list[dict[str, Any]]:
+    with db_session() as conn:
+        if month:
+            rows = conn.execute(
+                "SELECT * FROM receipts WHERE receipt_date LIKE ? ORDER BY receipt_date DESC, id DESC",
+                (f"{month.strip()}%",),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT * FROM receipts ORDER BY receipt_date DESC, id DESC"
+            ).fetchall()
+
+        result: list[dict[str, Any]] = []
+        for row in rows:
+            item_rows = conn.execute(
+                "SELECT * FROM receipt_items WHERE receipt_id = ? ORDER BY id ASC",
+                (row["id"],),
+            ).fetchall()
+            d = dict(row)
+            d["items"] = [dict(ir) for ir in item_rows]
+            result.append(d)
+    return result
+
+
+@app.post("/api/receipts", status_code=status.HTTP_201_CREATED)
+def create_receipt(payload: ReceiptCreate) -> dict[str, Any]:
+    now = utc_now_iso()
+    receipt_date = payload.receipt_date or date.today().isoformat()
+    total_cents = (
+        payload.total_cents
+        if payload.total_cents is not None
+        else sum(it.price_cents for it in payload.items)
+    )
+
+    with db_session() as conn:
+        cur = conn.execute(
+            """
+            INSERT INTO receipts (store, receipt_date, total_cents, raw_text, created_at)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (payload.store, receipt_date, total_cents, payload.raw_text, now),
+        )
+        receipt_id = cur.lastrowid
+
+        for it in payload.items:
+            cat = it.category or categorize_item(it.name)
+            conn.execute(
+                """
+                INSERT INTO receipt_items (receipt_id, name, category, quantity, price_cents)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (receipt_id, it.name.strip(), cat, it.quantity, it.price_cents),
+            )
+            if payload.add_to_inventory:
+                conn.execute(
+                    """
+                    INSERT INTO items (
+                        name, category, quantity, unit, location, price_cents, created_at, updated_at
+                    )
+                    VALUES (?, ?, ?, 'Stk', ?, ?, ?, ?)
+                    """,
+                    (
+                        it.name.strip(),
+                        cat,
+                        it.quantity,
+                        payload.location,
+                        it.price_cents,
+                        now,
+                        now,
+                    ),
+                )
+
+        row = conn.execute("SELECT * FROM receipts WHERE id = ?", (receipt_id,)).fetchone()
+        item_rows = conn.execute(
+            "SELECT * FROM receipt_items WHERE receipt_id = ? ORDER BY id ASC",
+            (receipt_id,),
+        ).fetchall()
+
+    res = dict(row)
+    res["items"] = [dict(ir) for ir in item_rows]
+    return res
+
+
+@app.delete("/api/receipts/{receipt_id}")
+def delete_receipt(receipt_id: int) -> dict[str, Any]:
+    with db_session() as conn:
+        cur = conn.execute("DELETE FROM receipts WHERE id = ?", (receipt_id,))
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Receipt not found")
+    return {"deleted": True, "id": receipt_id}
+
+
+@app.get("/api/stats/spending")
+def spending_stats(months: int = Query(default=6, ge=1, le=24)) -> dict[str, Any]:
+    today = date.today()
+    current_ym = today.strftime("%Y-%m")
+    if today.month == 1:
+        prev_ym = f"{today.year - 1}-12"
+    else:
+        prev_ym = f"{today.year}-{today.month - 1:02d}"
+
+    with db_session() as conn:
+        receipts = conn.execute("SELECT * FROM receipts").fetchall()
+        receipt_items = conn.execute(
+            """
+            SELECT ri.*, r.receipt_date
+            FROM receipt_items ri
+            JOIN receipts r ON r.id = ri.receipt_id
+            """
+        ).fetchall()
+
+    current_month_cents = sum(
+        r["total_cents"] for r in receipts if r["receipt_date"].startswith(current_ym)
+    )
+    previous_month_cents = sum(
+        r["total_cents"] for r in receipts if r["receipt_date"].startswith(prev_ym)
+    )
+    receipt_count = len(receipts)
+    avg_receipt_cents = (
+        round(sum(r["total_cents"] for r in receipts) / receipt_count)
+        if receipt_count > 0
+        else 0
+    )
+
+    by_category: dict[str, int] = {}
+    for ri in receipt_items:
+        cat = ri["category"] or "Sonstiges"
+        by_category[cat] = by_category.get(cat, 0) + ri["price_cents"]
+
+    by_store: dict[str, int] = {}
+    by_month_map: dict[str, int] = {}
+    for r in receipts:
+        store = r["store"] or "Unbekannt"
+        by_store[store] = by_store.get(store, 0) + r["total_cents"]
+        ym = r["receipt_date"][:7]
+        by_month_map[ym] = by_month_map.get(ym, 0) + r["total_cents"]
+
+    # Build ordered last N months list
+    by_month: list[dict[str, Any]] = []
+    y, m = today.year, today.month
+    month_keys: list[str] = []
+    for _ in range(months):
+        month_keys.append(f"{y}-{m:02d}")
+        m -= 1
+        if m == 0:
+            m = 12
+            y -= 1
+    for ym in reversed(month_keys):
+        by_month.append({"month": ym, "total_cents": by_month_map.get(ym, 0)})
+
+    return {
+        "current_month_cents": current_month_cents,
+        "previous_month_cents": previous_month_cents,
+        "receipt_count": receipt_count,
+        "avg_receipt_cents": avg_receipt_cents,
+        "by_category": by_category,
+        "by_store": by_store,
+        "by_month": by_month,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Static frontend mount (mounted last so /api/* always takes precedence)
+# ---------------------------------------------------------------------------
+
+_web_dir = Path(get_web_dir())
+if _web_dir.is_dir():
+    app.mount("/", StaticFiles(directory=str(_web_dir), html=True), name="web")
+
+
+if __name__ == "__main__":
+    import uvicorn
+
+    uvicorn.run(app, host=get_host(), port=get_port())

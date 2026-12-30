@@ -1,0 +1,730 @@
+package de.fridgetrack.app.data
+
+import de.fridgetrack.app.model.InventoryItem
+import de.fridgetrack.app.model.MealPlanEntry
+import de.fridgetrack.app.model.MealType
+import de.fridgetrack.app.model.Receipt
+import de.fridgetrack.app.model.ReceiptLineItem
+import de.fridgetrack.app.model.Recipe
+import de.fridgetrack.app.model.RecipeDraft
+import de.fridgetrack.app.model.RecipeIngredient
+import de.fridgetrack.app.model.ScanMode
+import de.fridgetrack.app.model.ShoppingItem
+import de.fridgetrack.app.model.StorageLocation
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import java.io.File
+import java.io.FileOutputStream
+import org.json.JSONObject
+import java.net.URLEncoder
+import java.time.LocalDate
+import java.time.format.DateTimeFormatter
+import java.time.temporal.ChronoUnit
+import java.util.concurrent.TimeUnit
+import kotlin.math.roundToInt
+
+class FridgeApiClient {
+    private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(2500, TimeUnit.MILLISECONDS)
+        .readTimeout(5000, TimeUnit.MILLISECONDS)
+        .writeTimeout(5000, TimeUnit.MILLISECONDS)
+        .build()
+
+    private fun buildRequest(url: String, token: String): Request.Builder {
+        val builder = Request.Builder().url(url)
+        if (token.isNotBlank()) {
+            builder.addHeader("Authorization", "Bearer ${token.trim()}")
+        }
+        return builder
+    }
+
+    private suspend fun execute(
+        baseUrl: String,
+        token: String,
+        method: String,
+        path: String,
+        payload: JSONObject? = null
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cleanUrl = baseUrl.trimEnd('/')
+            val builder = buildRequest("$cleanUrl$path", token)
+            val body = payload?.toString()?.toRequestBody(jsonMediaType)
+            val request = when (method) {
+                "GET" -> builder.get().build()
+                "POST" -> builder.post(body ?: "{}".toRequestBody(jsonMediaType)).build()
+                "PUT" -> builder.put(body ?: "{}".toRequestBody(jsonMediaType)).build()
+                "DELETE" -> builder.delete(body).build()
+                else -> builder.method(method, body).build()
+            }
+            client.newCall(request).execute().use { response ->
+                val text = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    error("HTTP ${response.code}: ${text.take(200)}")
+                }
+                text
+            }
+        }
+    }
+
+    private fun asArray(body: String, vararg keys: String): JSONArray {
+        val trimmed = body.trim()
+        if (trimmed.startsWith("[")) return JSONArray(trimmed)
+        val obj = JSONObject(trimmed)
+        for (key in keys) {
+            val arr = obj.optJSONArray(key)
+            if (arr != null) return arr
+        }
+        return JSONArray()
+    }
+
+    // -----------------------------------------------------------------------
+    // Generic HTTP helpers (v1 compatible)
+    // -----------------------------------------------------------------------
+
+    suspend fun checkHealth(baseUrl: String, token: String): Boolean =
+        execute(baseUrl, token, "GET", "/api/health").isSuccess
+
+    suspend fun get(
+        baseUrl: String,
+        token: String,
+        path: String
+    ): Result<String> = execute(baseUrl, token, "GET", path)
+
+    suspend fun post(
+        baseUrl: String,
+        token: String,
+        path: String,
+        payload: JSONObject
+    ): Result<String> = execute(baseUrl, token, "POST", path, payload)
+
+    suspend fun put(
+        baseUrl: String,
+        token: String,
+        path: String,
+        payload: JSONObject
+    ): Result<String> = execute(baseUrl, token, "PUT", path, payload)
+
+    suspend fun delete(
+        baseUrl: String,
+        token: String,
+        path: String
+    ): Result<String> = execute(baseUrl, token, "DELETE", path)
+
+    // -----------------------------------------------------------------------
+    // Parsers
+    // -----------------------------------------------------------------------
+
+    fun parseInventory(body: String): List<InventoryItem> = buildList {
+        val arr = asArray(body, "items", "data")
+        for (i in 0 until arr.length()) {
+            val obj = arr.getJSONObject(i)
+            val locStr = obj.optString("location", "fridge").uppercase()
+            val loc = when {
+                locStr.contains("GEFRIER") || locStr.contains("FREEZ") -> StorageLocation.GEFRIERFACH
+                locStr.contains("VORRAT") || locStr.contains("PANTRY") -> StorageLocation.VORRAT
+                locStr.contains("HOUSEHOLD") || locStr.contains("HAUSHALT") || locStr.contains("BAD") -> StorageLocation.HOUSEHOLD
+                else -> StorageLocation.KUEHLSCHRANK
+            }
+            val expStr = if (obj.isNull("expiry_date")) "" else obj.optString("expiry_date", "").trim()
+            val daysUntilExpiry = if (expStr.isBlank() || expStr == "null") 30 else runCatching {
+                ChronoUnit.DAYS.between(LocalDate.now(), LocalDate.parse(expStr.take(10))).toInt()
+            }.getOrDefault(30)
+            add(
+                InventoryItem(
+                    id = obj.optString("id", "api-$i"),
+                    name = obj.optString("name", "Artikel"),
+                    category = obj.optString("category", "Sonstiges"),
+                    location = loc,
+                    quantity = obj.optInt("quantity", 1),
+                    unit = obj.optString("unit", "Stk"),
+                    daysUntilExpiry = daysUntilExpiry,
+                    barcode = obj.optString("barcode").takeIf { it.isNotBlank() && it != "null" },
+                    isFavorite = obj.optBoolean("is_favorite", false) || obj.optInt("is_favorite", 0) == 1,
+                    minQuantity = obj.optInt("min_quantity", 0).coerceAtLeast(0)
+                )
+            )
+        }
+    }
+
+    fun parseRecipes(body: String): List<Recipe> = buildList {
+        val arr = asArray(body, "recipes", "items", "data")
+        for (i in 0 until arr.length()) {
+            val obj = arr.getJSONObject(i)
+            val ingredients = buildList<RecipeIngredient> {
+                val ingArr = obj.optJSONArray("ingredients") ?: JSONArray()
+                for (j in 0 until ingArr.length()) {
+                    val ing = ingArr.getJSONObject(j)
+                    val qty = runCatching { ing.optDouble("quantity", 1.0) }.getOrDefault(1.0)
+                    val unit = ing.optString("unit", "Stk")
+                    val amountText = formatAmount(qty, unit)
+                    add(
+                        RecipeIngredient(
+                            name = ing.optString("name", "Zutat"),
+                            amount = amountText,
+                            inStock = ing.optBoolean("in_stock", false),
+                            quantity = qty,
+                            unit = unit
+                        )
+                    )
+                }
+            }
+            val instructions = obj.optString("instructions", "")
+                .takeIf { it.isNotBlank() }
+                ?: obj.optString("steps", "")
+            val expiringIngredients = buildList {
+                val arr = obj.optJSONArray("expiring_ingredients") ?: JSONArray()
+                for (k in 0 until arr.length()) {
+                    val value = arr.opt(k)?.toString()?.trim().orEmpty()
+                    if (value.isNotBlank() && value != "null") add(value)
+                }
+            }
+            add(
+                Recipe(
+                    id = obj.optString("id", "rec-$i"),
+                    title = obj.optString("name", obj.optString("title", "Rezept")),
+                    durationMinutes = obj.optInt("prep_minutes", obj.optInt("duration_minutes", 20)) +
+                        obj.optInt("cook_minutes", 0),
+                    servings = obj.optInt("servings", 2).coerceAtLeast(1),
+                    ingredients = ingredients,
+                    instructions = instructions,
+                    description = obj.optString("description", ""),
+                    expiringMatchCount = obj.optInt("expiring_match_count", 0).coerceAtLeast(0),
+                    expiringIngredients = expiringIngredients
+                )
+            )
+        }
+    }
+
+    fun parseShopping(body: String): List<ShoppingItem> = buildList {
+        val arr = asArray(body, "items", "shopping_items", "data")
+        for (i in 0 until arr.length()) {
+            val obj = arr.getJSONObject(i)
+            add(
+                ShoppingItem(
+                    id = obj.optString("id", "shop-$i"),
+                    name = obj.optString("name", "Artikel"),
+                    category = obj.optString("category", "Sonstiges"),
+                    quantity = obj.optInt("quantity", 1),
+                    unit = obj.optString("unit", "Stk"),
+                    checked = obj.optBoolean("checked", false) || obj.optInt("checked", 0) == 1
+                )
+            )
+        }
+    }
+
+    fun parseMealPlan(body: String): List<MealPlanEntry> = buildList {
+        val arr = asArray(body, "entries", "items", "meal_plan", "plan", "data")
+        for (i in 0 until arr.length()) {
+            val obj = arr.getJSONObject(i)
+            val date = runCatching {
+                LocalDate.parse(
+                    obj.optString("plan_date", obj.optString("date", obj.optString("day", LocalDate.now().toString()))).take(10)
+                )
+            }.getOrDefault(LocalDate.now())
+            val recipeIdObj = obj.opt("recipe_id")
+            val recipeId = when {
+                recipeIdObj == null || recipeIdObj === JSONObject.NULL -> null
+                else -> recipeIdObj.toString().takeIf { it.isNotBlank() }
+            }
+            add(
+                MealPlanEntry(
+                    id = obj.optString("id", "plan-$i"),
+                    date = date,
+                    mealType = MealType.fromApi(obj.optString("meal_type", obj.optString("meal", "dinner"))),
+                    recipeId = recipeId,
+                    title = obj.optString("custom_title", "").ifBlank {
+                        obj.optString("title", obj.optString("recipe_name", "Mahlzeit"))
+                    },
+                    servings = obj.optInt("servings", 2).coerceAtLeast(1)
+                )
+            )
+        }
+    }
+
+    fun parseReceipts(body: String): List<Receipt> = buildList {
+        val arr = asArray(body, "receipts", "items", "data")
+        for (i in 0 until arr.length()) {
+            val obj = arr.getJSONObject(i)
+            val items = buildList<ReceiptLineItem> {
+                val itemsArr = obj.optJSONArray("items") ?: JSONArray()
+                for (j in 0 until itemsArr.length()) {
+                    val io = itemsArr.getJSONObject(j)
+                    val cents = io.optInt("price_cents", 0)
+                    add(
+                        ReceiptLineItem(
+                            name = io.optString("name", "Artikel"),
+                            category = io.optString("category", "Sonstiges"),
+                            priceEur = if (io.has("price_cents")) cents / 100.0
+                            else io.optDouble("price_eur", 0.0)
+                        )
+                    )
+                }
+            }
+            val totalEur = if (obj.has("total_cents")) obj.optInt("total_cents", 0) / 100.0
+            else obj.optDouble("total_eur", 0.0)
+            val rawDate = obj.optString("receipt_date", obj.optString("date_label", "")).take(10)
+            val dateLabel = runCatching {
+                LocalDate.parse(rawDate).format(DateTimeFormatter.ofPattern("dd.MM.yyyy"))
+            }.getOrDefault(rawDate.ifBlank { LocalDate.now().format(DateTimeFormatter.ofPattern("dd.MM.yyyy")) })
+            add(
+                Receipt(
+                    id = obj.optString("id", "rcpt-$i"),
+                    store = obj.optString("store", "Supermarkt"),
+                    dateLabel = dateLabel,
+                    totalEur = totalEur,
+                    items = items
+                )
+            )
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // v1 endpoints (preserved)
+    // -----------------------------------------------------------------------
+
+    suspend fun fetchInventory(baseUrl: String, token: String): List<InventoryItem>? =
+        get(baseUrl, token, "/api/items").getOrNull()?.let { parseInventory(it) }
+
+    data class ScanResult(
+        val action: String = "",
+        val message: String = "",
+        val name: String = "",
+        val brand: String = "",
+        val category: String = "",
+        val unit: String = "",
+        val quantity: Int = 0,
+        val itemId: String? = null
+    )
+
+    data class BarcodeLookup(
+        val found: Boolean = false,
+        val name: String = "",
+        val brand: String = "",
+        val category: String = "",
+        val unit: String = ""
+    )
+
+    suspend fun postScan(baseUrl: String, token: String, code: String, mode: ScanMode): Result<ScanResult> =
+        post(
+            baseUrl, token, "/api/scan",
+            JSONObject().apply {
+                put("code", code)
+                put("mode", if (mode == ScanMode.REIN) "in" else "out")
+                put("quantity", 1)
+                put("auto_add_to_shopping", false)
+            }
+        ).map { parseScanResult(it) }
+
+    private fun parseScanResult(body: String): ScanResult {
+        val obj = runCatching { JSONObject(body.trim()) }.getOrNull() ?: return ScanResult()
+        val item = obj.optJSONObject("item")
+        val nameFromItem = item?.optString("name", "").orEmpty()
+        val rawName = if (!nameFromItem.isNullOrBlank()) {
+            nameFromItem
+        } else {
+            val raw = obj.optString("name", "")
+            if (raw == JSONObject.NULL.toString() || raw == "null") "" else raw
+        }
+        fun clean(value: String?): String =
+            value?.trim()?.takeIf { it.isNotEmpty() && it != "null" && it != JSONObject.NULL.toString() }.orEmpty()
+        return ScanResult(
+            action = clean(obj.optString("action")),
+            message = clean(obj.optString("message")),
+            name = clean(rawName),
+            brand = clean(item?.optString("brand") ?: obj.optString("brand")),
+            category = clean(item?.optString("category") ?: obj.optString("category")),
+            unit = clean(item?.optString("unit") ?: obj.optString("unit")),
+            quantity = item?.optInt("quantity", 0) ?: obj.optInt("quantity", 0),
+            itemId = item?.optString("id")?.takeIf { it.isNotBlank() && it != "null" }
+        )
+    }
+
+    suspend fun lookupBarcode(baseUrl: String, token: String, barcode: String): Result<BarcodeLookup> =
+        get(baseUrl, token, "/api/lookup/${URLEncoder.encode(barcode, "UTF-8")}").map { body ->
+            val obj = JSONObject(body.trim())
+            fun clean(value: String?): String =
+                value?.trim()?.takeIf { it.isNotEmpty() && it != "null" && it != JSONObject.NULL.toString() }.orEmpty()
+            BarcodeLookup(
+                found = obj.optBoolean("found", false),
+                name = clean(obj.optString("name")),
+                brand = clean(obj.optString("brand")),
+                category = clean(obj.optString("category")),
+                unit = clean(obj.optString("unit"))
+            )
+        }
+
+    suspend fun createItem(
+        baseUrl: String,
+        token: String,
+        item: InventoryItem,
+        expiryDate: String? = null
+    ): Result<String> = post(
+        baseUrl, token, "/api/items",
+        JSONObject().apply {
+            put("name", item.name.trim())
+            put("category", item.category)
+            put("quantity", item.quantity)
+            put("unit", item.unit)
+            put("location", item.location.apiValue)
+            if (!expiryDate.isNullOrBlank()) put("expiry_date", expiryDate.trim())
+            put("is_favorite", item.isFavorite)
+            put("min_quantity", item.minQuantity.coerceAtLeast(0))
+        }
+    )
+
+    suspend fun updateItem(
+        baseUrl: String,
+        token: String,
+        id: Long,
+        name: String,
+        category: String? = null,
+        location: String? = null,
+        expiryDate: String? = null,
+        clearExpiryDate: Boolean = false,
+        isFavorite: Boolean? = null,
+        minQuantity: Int? = null
+    ): Result<String> {
+        val payload = JSONObject().apply {
+            put("name", name.trim())
+            if (!category.isNullOrBlank()) put("category", category.trim())
+            if (!location.isNullOrBlank()) put("location", location.trim())
+            if (clearExpiryDate) {
+                put("expiry_date", JSONObject.NULL)
+            } else if (!expiryDate.isNullOrBlank()) {
+                put("expiry_date", expiryDate.trim())
+            }
+            if (isFavorite != null) put("is_favorite", isFavorite)
+            if (minQuantity != null) put("min_quantity", minQuantity.coerceAtLeast(0))
+        }
+        return put(baseUrl, token, "/api/items/$id", payload)
+    }
+
+    suspend fun postShoppingItem(baseUrl: String, token: String, item: ShoppingItem): Result<String> =
+        post(
+            baseUrl, token, "/api/shopping",
+            JSONObject().apply {
+                put("name", item.name)
+                put("category", item.category)
+                put("quantity", item.quantity)
+                put("unit", item.unit)
+                put("checked", item.checked)
+            }
+        )
+
+    suspend fun postReceipt(baseUrl: String, token: String, receipt: Receipt): Boolean {
+        val receiptDate = runCatching {
+            LocalDate.parse(receipt.dateLabel, DateTimeFormatter.ofPattern("dd.MM.yyyy")).toString()
+        }.getOrElse {
+            runCatching { LocalDate.parse(receipt.dateLabel.take(10)).toString() }
+                .getOrElse { LocalDate.now().toString() }
+        }
+        val itemsJson = JSONArray().apply {
+            receipt.items.forEach { item: ReceiptLineItem ->
+                put(
+                    JSONObject().apply {
+                        put("name", item.name)
+                        put("category", item.category)
+                        put("price_cents", (item.priceEur * 100).roundToInt())
+                        put("quantity", 1)
+                    }
+                )
+            }
+        }
+        return post(
+            baseUrl, token, "/api/receipts",
+            JSONObject().apply {
+                put("store", receipt.store)
+                put("receipt_date", receiptDate)
+                put("total_cents", (receipt.totalEur * 100).roundToInt())
+                put("items", itemsJson)
+            }
+        ).isSuccess
+    }
+
+    // -----------------------------------------------------------------------
+    // v2: Recipes
+    // -----------------------------------------------------------------------
+
+    private fun recipePayload(draft: RecipeDraft): JSONObject = JSONObject().apply {
+        put("name", draft.title.trim())
+        put("description", draft.description.trim())
+        put("servings", draft.servings.coerceAtLeast(1))
+        put("prep_minutes", (draft.prepMinutes + draft.cookMinutes).coerceAtLeast(0))
+        put("instructions", draft.instructions.trim())
+        put("ingredients", JSONArray().apply {
+            draft.ingredients.filter { it.name.isNotBlank() }.forEach { ing ->
+                put(
+                    JSONObject().apply {
+                        put("name", ing.name.trim())
+                        put("quantity", if (ing.quantity > 0) ing.quantity else 1.0)
+                        put("unit", ing.unit.ifBlank { "Stk" })
+                    }
+                )
+            }
+        })
+    }
+
+    suspend fun fetchRecipes(baseUrl: String, token: String): List<Recipe>? =
+        get(baseUrl, token, "/api/recipes").getOrNull()?.let { parseRecipes(it) }
+
+    suspend fun createRecipe(baseUrl: String, token: String, draft: RecipeDraft): Result<Recipe> =
+        post(baseUrl, token, "/api/recipes", recipePayload(draft)).map { parseRecipes(it).firstOrNull() ?: error("Rezept nicht zurückgegeben") }
+
+    suspend fun updateRecipe(baseUrl: String, token: String, id: String, draft: RecipeDraft): Result<Recipe> =
+        put(baseUrl, token, "/api/recipes/$id", recipePayload(draft)).map { parseRecipes(it).firstOrNull() ?: error("Rezept nicht zurückgegeben") }
+
+    suspend fun deleteRecipe(baseUrl: String, token: String, id: String): Result<Unit> =
+        delete(baseUrl, token, "/api/recipes/$id").map { }
+
+    suspend fun importRecipe(baseUrl: String, token: String, url: String): Result<RecipeDraft> =
+        post(baseUrl, token, "/api/recipes/import", JSONObject().apply { put("url", url.trim()) })
+            .map { parseRecipeDraft(it) }
+
+    suspend fun parseRecipeText(baseUrl: String, token: String, text: String): Result<RecipeDraft> =
+        post(baseUrl, token, "/api/recipes/parse-text", JSONObject().apply { put("raw_text", text.trim()) })
+            .map { parseRecipeDraft(it) }
+
+    data class ImportJob(
+        val id: Long = 0,
+        val status: String = "",
+        val recipeId: Long? = null,
+        val recipeName: String = "",
+        val error: String = ""
+    ) {
+        val isDone: Boolean get() = status.equals("done", ignoreCase = true)
+        val isFailed: Boolean get() = status.equals("failed", ignoreCase = true)
+        val isPending: Boolean get() = !isDone && !isFailed
+    }
+
+    suspend fun postRecipeImportAsync(baseUrl: String, token: String, url: String): Result<ImportJob> =
+        post(baseUrl, token, "/api/recipes/import-async", JSONObject().apply { put("url", url.trim()) })
+            .map { parseImportJob(it) }
+
+    suspend fun fetchImportJob(baseUrl: String, token: String, jobId: Long): Result<ImportJob> =
+        get(baseUrl, token, "/api/recipes/import-jobs/$jobId")
+            .map { parseImportJob(it) }
+
+    private fun parseImportJob(body: String): ImportJob {
+        val obj = JSONObject(body.trim())
+        val job = obj.optJSONObject("job") ?: obj
+        val recipeIdObj = job.opt("recipe_id")
+        val recipeId = when {
+            recipeIdObj == null || recipeIdObj === JSONObject.NULL -> null
+            else -> recipeIdObj.toString().toLongOrNull()
+        }
+        return ImportJob(
+            id = job.optLong("id", 0),
+            status = job.optString("status", "queued"),
+            recipeId = recipeId,
+            recipeName = job.optString("recipe_name", job.optString("name", "")),
+            error = job.optString("error", job.optString("error_message", ""))
+        )
+    }
+
+    suspend fun addMissingRecipeIngredients(
+        baseUrl: String, token: String, id: String, servings: Int
+    ): Result<Unit> = post(
+        baseUrl, token, "/api/recipes/$id/add-missing",
+        JSONObject().apply { put("servings", servings.coerceAtLeast(1)) }
+    ).map { }
+
+    suspend fun cookRecipe(
+        baseUrl: String, token: String, id: String, servings: Int
+    ): Result<Unit> = post(
+        baseUrl, token, "/api/recipes/$id/cook",
+        JSONObject().apply { put("servings", servings.coerceAtLeast(1)) }
+    ).map { }
+
+    private fun parseRecipeDraft(body: String): RecipeDraft {
+        val obj = JSONObject(body)
+        val ingredients = buildList<RecipeIngredient> {
+            val arr = obj.optJSONArray("ingredients") ?: JSONArray()
+            for (i in 0 until arr.length()) {
+                val io = arr.getJSONObject(i)
+                val qty = runCatching { io.optDouble("quantity", 1.0) }.getOrDefault(1.0)
+                val unit = io.optString("unit", "Stk")
+                add(
+                    RecipeIngredient(
+                        name = io.optString("name", ""),
+                        amount = formatAmount(qty, unit),
+                        inStock = io.optBoolean("in_stock", false),
+                        quantity = qty,
+                        unit = unit
+                    )
+                )
+            }
+        }
+        val rawInstructions = obj.optString("instructions", "")
+        val steps = if (rawInstructions.isNotBlank()) {
+            obj.optJSONArray("steps")?.let { arr ->
+                (0 until arr.length()).joinToString("\n") { "${it + 1}. ${arr.getString(it)}" }
+            } ?: rawInstructions
+        } else ""
+        return RecipeDraft(
+            title = obj.optString("name", obj.optString("title", "")),
+            servings = obj.optInt("servings", 2).coerceAtLeast(1),
+            prepMinutes = obj.optInt("prep_minutes", 20),
+            cookMinutes = obj.optInt("cook_minutes", 0),
+            description = obj.optString("description", ""),
+            ingredients = ingredients,
+            instructions = steps
+        )
+    }
+
+    // -----------------------------------------------------------------------
+    // v2: Meal plan
+    // -----------------------------------------------------------------------
+
+    suspend fun fetchMealPlan(
+        baseUrl: String,
+        token: String,
+        start: LocalDate = LocalDate.now().minusDays(30),
+        end: LocalDate = LocalDate.now().plusDays(365)
+    ): Result<List<MealPlanEntry>> =
+        get(baseUrl, token, "/api/meal-plan?start=$start&end=$end").map { parseMealPlan(it) }
+
+    suspend fun createMealPlanEntry(
+        baseUrl: String, token: String, entry: MealPlanEntry
+    ): Result<MealPlanEntry> = post(
+        baseUrl, token, "/api/meal-plan",
+        JSONObject().apply {
+            put("plan_date", entry.date.toString())
+            put("meal_type", entry.mealType.apiValue)
+            if (entry.recipeId != null) {
+                entry.recipeId.toLongOrNull()?.let { put("recipe_id", it) }
+                    ?: put("custom_title", entry.title)
+            } else {
+                put("custom_title", entry.title)
+            }
+            put("servings", entry.servings)
+        }
+    ).map { runCatching { parseMealPlan(it).firstOrNull() }.getOrDefault(entry)!! }
+
+    suspend fun updateMealPlanEntry(
+        baseUrl: String, token: String, entry: MealPlanEntry
+    ): Result<Unit> = put(
+        baseUrl, token, "/api/meal-plan/${entry.id}",
+        JSONObject().apply {
+            put("plan_date", entry.date.toString())
+            put("meal_type", entry.mealType.apiValue)
+            if (entry.recipeId != null) {
+                entry.recipeId.toLongOrNull()?.let { put("recipe_id", it) }
+                    ?: put("custom_title", entry.title)
+            } else {
+                put("custom_title", entry.title)
+            }
+            put("servings", entry.servings)
+        }
+    ).map { }
+
+    suspend fun deleteMealPlanEntry(baseUrl: String, token: String, id: String): Result<Unit> =
+        delete(baseUrl, token, "/api/meal-plan/$id").map { }
+
+    suspend fun mealPlanToShopping(
+        baseUrl: String,
+        token: String,
+        start: LocalDate = LocalDate.now(),
+        end: LocalDate = LocalDate.now().plusDays(7)
+    ): Result<Unit> =
+        post(baseUrl, token, "/api/meal-plan/to-shopping", JSONObject().apply {
+            put("start", start.toString())
+            put("end", end.toString())
+        }).map { }
+
+    suspend fun fetchReceipts(baseUrl: String, token: String): List<Receipt>? =
+        get(baseUrl, token, "/api/receipts").getOrNull()?.let { parseReceipts(it) }
+
+    // -----------------------------------------------------------------------
+    // Self-update
+    // -----------------------------------------------------------------------
+
+    data class AppRelease(
+        val versionCode: Int = 0,
+        val versionName: String = "",
+        val apkUrl: String = "",
+        val changelog: String = ""
+    )
+
+    suspend fun checkLatestApp(baseUrl: String, token: String): Result<AppRelease> =
+        get(baseUrl, token, "/api/app/latest").map { body ->
+            val obj = JSONObject(body.trim())
+            AppRelease(
+                versionCode = obj.optInt("version_code", 0),
+                versionName = obj.optString("version_name", ""),
+                apkUrl = obj.optString("apk_url", ""),
+                changelog = obj.optString("changelog", "")
+            )
+        }
+
+    /** Resolves a relative apk_url (e.g. /api/app/latest.apk) against the backend base URL. */
+    fun resolveApkUrl(baseUrl: String, apkUrl: String): String {
+        val trimmed = apkUrl.trim()
+        if (trimmed.isEmpty()) return ""
+        if (trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true)) {
+            return trimmed
+        }
+        val cleanBase = baseUrl.trim().trimEnd('/')
+        return if (trimmed.startsWith("/")) "$cleanBase$trimmed" else "$cleanBase/$trimmed"
+    }
+
+    suspend fun downloadApk(
+        url: String,
+        destFile: File,
+        onProgress: suspend (Int) -> Unit = {}
+    ): Result<File> = withContext(Dispatchers.IO) {
+        runCatching {
+            require(url.isNotBlank()) { "Keine APK-URL vorhanden" }
+            destFile.parentFile?.mkdirs()
+            val request = Request.Builder().url(url).get().build()
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) error("HTTP ${response.code} beim APK-Download")
+                val body = response.body ?: error("Leere APK-Antwort")
+                val total = body.contentLength()
+                var downloaded = 0L
+                body.byteStream().use { input ->
+                    FileOutputStream(destFile).use { output ->
+                        val buffer = ByteArray(8192)
+                        var read: Int
+                        while (input.read(buffer).also { read = it } != -1) {
+                            output.write(buffer, 0, read)
+                            downloaded += read
+                            if (total > 0) {
+                                val pct = ((downloaded * 100) / total).toInt().coerceIn(0, 100)
+                                withContext(Dispatchers.Main) { onProgress(pct) }
+                            }
+                        }
+                    }
+                }
+            }
+            require(destFile.length() > 0) { "APK-Datei ist leer" }
+            withContext(Dispatchers.Main) { onProgress(100) }
+            destFile
+        }
+    }
+
+    companion object {
+        fun formatAmount(qty: Double, unit: String): String {
+            val number = if (qty == qty.toLong().toDouble()) qty.toLong().toString()
+            else String.format(java.util.Locale.GERMANY, "%.1f", qty)
+            return "$number $unit".trim()
+        }
+
+        fun parseAmount(amount: String): Pair<Double, String> {
+            val trimmed = amount.trim()
+            val match = Regex("""^(\d+(?:[.,]\d+)?)\s*(.*)$""").find(trimmed)
+            return if (match != null) {
+                val q = match.groupValues[1].replace(",", ".").toDoubleOrNull() ?: 1.0
+                q to match.groupValues[2].trim().ifBlank { "Stk" }
+            } else {
+                1.0 to trimmed.ifBlank { "Stk" }
+            }
+        }
+    }
+}

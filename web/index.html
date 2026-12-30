@@ -1,0 +1,608 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#0f766e">
+  <meta name="description" content="FridgeTrack — Kühlschrank, Essensplan, Rezepte, Einkaufsliste & Ausgaben im Blick.">
+  <title>FridgeTrack — Küche & Vorrat</title>
+  <link rel="manifest" href="manifest.json">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230f766e'/%3E%3Crect x='18' y='10' width='28' height='44' rx='5' fill='none' stroke='%23fff' stroke-width='4'/%3E%3Cline x1='18' y1='28' x2='46' y2='28' stroke='%23fff' stroke-width='3'/%3E%3C/svg%3E">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <!-- ==================== DESKTOP SIDEBAR ==================== -->
+    <aside class="sidebar" aria-label="Hauptnavigation">
+      <div class="brand">
+        <div class="brand-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="5" y="2" width="14" height="20" rx="3"/><line x1="5" y1="9" x2="19" y2="9"/>
+            <line x1="8" y1="5" x2="8" y2="7"/><line x1="8" y1="12" x2="8" y2="16"/>
+          </svg>
+        </div>
+        <div>
+          <span class="brand-title">FridgeTrack</span>
+          <span class="brand-sub">Küche &amp; Vorrat</span>
+        </div>
+      </div>
+
+      <nav class="nav-list" role="tablist" aria-label="Bereiche">
+        <button class="nav-item active" data-tab="inventory" role="tab" aria-selected="true" type="button">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="2" width="14" height="20" rx="3"/><line x1="5" y1="9" x2="19" y2="9"/><line x1="8" y1="5" x2="8" y2="7"/><line x1="8" y1="12" x2="8" y2="16"/></svg>
+          <span>Kühlschrank</span>
+          <span class="nav-badge" id="nav-badge-inventory" hidden>0</span>
+        </button>
+        <button class="nav-item" data-tab="meal-plan" role="tab" aria-selected="false" type="button">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/><path d="M8 15h3"/><path d="M14 15h2"/></svg>
+          <span>Essensplan</span>
+        </button>
+        <button class="nav-item" data-tab="recipes" role="tab" aria-selected="false" type="button">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 2v7c0 1.1.9 2 2 2h4a2 2 0 0 0 2-2V2"/><path d="M7 2v20"/><path d="M21 15V2a5 5 0 0 0-5 5v6c0 1.1.9 2 2 2h3Zm0 0v7"/></svg>
+          <span>Rezepte</span>
+        </button>
+        <button class="nav-item" data-tab="shopping" role="tab" aria-selected="false" type="button">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="21" r="1"/><circle cx="20" cy="21" r="1"/><path d="M1 1h4l2.68 13.39a2 2 0 0 0 2 1.61h9.72a2 2 0 0 0 2-1.61L23 6H6"/></svg>
+          <span>Einkauf</span>
+          <span class="nav-badge" id="nav-badge-shopping" hidden>0</span>
+        </button>
+        <button class="nav-item" data-tab="expenses" role="tab" aria-selected="false" type="button">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 2v20l2-1 2 1 2-1 2 1 2-1 2 1 2-1 2 1V2l-2 1-2-1-2 1-2-1-2 1-2-1-2 1Z"/><path d="M14 8H8"/><path d="M16 12H8"/><path d="M13 16H8"/></svg>
+          <span>Ausgaben</span>
+        </button>
+        <button class="nav-item" data-tab="scan" role="tab" aria-selected="false" type="button">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/><line x1="7" y1="12" x2="17" y2="12"/></svg>
+          <span>Scannen</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <button class="theme-toggle" type="button" data-theme-toggle aria-label="Design wechseln: System, Hell oder Dunkel" title="Design wechseln">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>
+          <span class="theme-label">Design</span>
+          <span class="theme-value" data-theme-value>System</span>
+        </button>
+      </div>
+    </aside>
+
+    <!-- ==================== MAIN WRAP ==================== -->
+    <div class="main-wrap">
+      <header class="mobile-header">
+        <div class="brand">
+          <div class="brand-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="2" width="14" height="20" rx="3"/><line x1="5" y1="9" x2="19" y2="9"/></svg>
+          </div>
+          <span class="brand-title">FridgeTrack</span>
+        </div>
+        <div class="mobile-header-actions">
+          <button class="theme-toggle" type="button" data-theme-toggle aria-label="Design wechseln: System, Hell oder Dunkel" title="Design wechseln">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>
+            <span class="theme-value" data-theme-value>System</span>
+          </button>
+          <button class="btn btn-icon btn-ghost" id="btn-refresh-all" title="Aktualisieren" aria-label="Daten aktualisieren">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>
+          </button>
+        </div>
+      </header>
+
+      <div class="api-banner" id="api-banner" hidden role="alert">
+        <div class="api-banner-content">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+          <span id="api-banner-text">Verbindung zum Server fehlgeschlagen.</span>
+        </div>
+        <button class="btn btn-sm btn-secondary" id="btn-retry-api" type="button">Erneut versuchen</button>
+      </div>
+
+      <main class="main-content">
+        <!-- ==================== VIEW 1: KÜHLSCHRANK ==================== -->
+        <section id="view-inventory" class="view active" aria-labelledby="heading-inventory">
+          <div class="view-header">
+            <div>
+              <p class="eyebrow">Vorrat</p>
+              <h1 id="heading-inventory">Kühlschrank &amp; Vorrat</h1>
+              <p class="view-subtitle">Behalte Bestände und Haltbarkeit mit einem Blick im Blick.</p>
+            </div>
+            <button class="btn btn-primary" id="btn-add-item" type="button">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+              <span>Ersten Artikel hinzufügen</span>
+            </button>
+          </div>
+
+          <div class="kpi-grid kpi-grid-3" id="inventory-kpis">
+            <button class="kpi-card active-filter" data-expiry-filter="all" type="button">
+              <span class="kpi-label"><svg class="inline-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="5" y="2" width="14" height="20" rx="3"/><line x1="5" y1="9" x2="19" y2="9"/></svg> Gesamt</span>
+              <span class="kpi-value" id="kpi-inv-total">0</span>
+              <span class="kpi-hint">Alle Artikel im Bestand</span>
+            </button>
+            <button class="kpi-card kpi-warning" data-expiry-filter="expiring" type="button">
+              <span class="kpi-label"><svg class="inline-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg> Bald ab</span>
+              <span class="kpi-value" id="kpi-inv-expiring">0</span>
+              <span class="kpi-hint">In ≤ 3 Tagen verbrauchen</span>
+            </button>
+            <button class="kpi-card kpi-expired" data-expiry-filter="expired" type="button">
+              <span class="kpi-label"><svg class="inline-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg> Abgelaufen</span>
+              <span class="kpi-value" id="kpi-inv-expired">0</span>
+              <span class="kpi-hint">Bitte prüfen &amp; raus</span>
+            </button>
+          </div>
+
+          <div class="toolbar">
+            <div class="chip-group" role="group" aria-label="Lagerort Filter">
+              <button class="chip active" data-location="all" type="button">Alle</button>
+              <button class="chip" data-location="fridge" type="button">Kühlschrank</button>
+              <button class="chip" data-location="freezer" type="button">Gefrierfach</button>
+              <button class="chip" data-location="pantry" type="button">Vorrat</button>
+              <button class="chip" data-location="household" type="button">Bad &amp; Haushalt</button>
+              <button class="chip chip-favorite" id="chip-favorites" type="button" aria-pressed="false">★ Favoriten</button>
+            </div>
+            <div class="search-box">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+              <input type="search" id="inventory-search" placeholder="Name, Kategorie oder Barcode…" aria-label="Inventar durchsuchen">
+            </div>
+          </div>
+
+          <div id="inventory-list" class="item-grid" aria-live="polite"></div>
+        </section>
+
+        <!-- ==================== VIEW 2: ESSENSPLAN ==================== -->
+        <section id="view-meal-plan" class="view" aria-labelledby="heading-meal-plan" hidden>
+          <div class="view-header">
+            <div>
+              <p class="eyebrow">Wochenplan</p>
+              <h1 id="heading-meal-plan">Essensplan</h1>
+              <p class="view-subtitle">Plane Mahlzeiten für die ganze Woche und erstelle daraus den Einkauf.</p>
+            </div>
+            <div class="header-actions">
+              <button class="btn btn-secondary" id="btn-mealplan-to-shopping" type="button">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="9" cy="21" r="1"/><circle cx="20" cy="21" r="1"/><path d="M1 1h4l2.68 13.39a2 2 0 0 0 2 1.61h9.72a2 2 0 0 0 2-1.61L23 6H6"/></svg>
+                <span>Wocheneinkauf erstellen</span>
+              </button>
+              <button class="btn btn-primary" id="btn-plan-meal" type="button">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+                <span>Mahlzeit planen</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="week-switcher card">
+            <button class="btn btn-icon btn-secondary" id="btn-week-prev" type="button" aria-label="Vorherige Woche">‹</button>
+            <div class="week-title">
+              <strong id="week-label">Diese Woche</strong>
+              <span class="muted-text" id="week-range"></span>
+            </div>
+            <button class="btn btn-icon btn-secondary" id="btn-week-next" type="button" aria-label="Nächste Woche">›</button>
+            <button class="btn btn-ghost btn-sm" id="btn-week-today" type="button" hidden>Aktuelle Woche</button>
+          </div>
+
+          <div id="meal-plan-board" class="meal-plan-board" aria-live="polite"></div>
+        </section>
+
+        <!-- ==================== VIEW 3: REZEPTE ==================== -->
+        <section id="view-recipes" class="view" aria-labelledby="heading-recipes" hidden>
+          <div class="view-header">
+            <div>
+              <p class="eyebrow">Kochbuch</p>
+              <h1 id="heading-recipes">Rezepte</h1>
+              <p class="view-subtitle">Sieh sofort, was du mit deinem Vorrat kochen kannst — und was noch fehlt.</p>
+            </div>
+            <div class="header-actions">
+              <button class="btn btn-chip-toggle" id="btn-use-leftovers" type="button" aria-pressed="false" title="Rezepte mit bald ablaufenden Zutaten zuerst anzeigen">
+                <span aria-hidden="true">◷</span>
+                <span>Reste verwerten</span>
+                <span class="btn-chip-count" id="leftovers-count" hidden>0</span>
+              </button>
+              <button class="btn btn-secondary" id="btn-import-recipe" type="button">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+                <span>Von URL importieren</span>
+              </button>
+              <button class="btn btn-primary" id="btn-new-recipe" type="button">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+                <span>Neues Rezept</span>
+              </button>
+            </div>
+          </div>
+
+          <div id="recipes-list" class="recipes-grid" aria-live="polite"></div>
+        </section>
+
+        <!-- ==================== VIEW 4: EINKAUF ==================== -->
+        <section id="view-shopping" class="view" aria-labelledby="heading-shopping" hidden>
+          <div class="view-header">
+            <div>
+              <p class="eyebrow">Einkauf</p>
+              <h1 id="heading-shopping">Einkaufsliste</h1>
+              <p class="view-subtitle">Abhaken beim Einkaufen und direkt als Bon verbuchen.</p>
+            </div>
+            <button class="btn btn-primary" id="btn-open-checkout" type="button">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="20 6 9 17 4 12"/></svg>
+              <span>Einkauf abschließen</span>
+            </button>
+          </div>
+
+          <form id="shopping-add-form" class="card quick-add-card">
+            <div class="quick-add-grid">
+              <input type="text" id="shopping-name" placeholder="Artikel hinzufügen (z. B. Hafermilch)…" required aria-label="Artikelname">
+              <input type="number" id="shopping-qty" min="1" step="1" value="1" aria-label="Menge">
+              <input type="text" id="shopping-unit" placeholder="Einheit" value="Stk" aria-label="Einheit">
+              <select id="shopping-category" aria-label="Kategorie">
+                <option value="Kühlregal">Kühlregal</option>
+                <option value="Obst & Gemüse">Obst &amp; Gemüse</option>
+                <option value="Vorrat">Vorrat</option>
+                <option value="Tiefkühl">Tiefkühl</option>
+                <option value="Getränke">Getränke</option>
+                <option value="Drogerie &amp; Bad">Drogerie &amp; Bad</option>
+                <option value="Haushalt">Haushalt</option>
+                <option value="Sonstiges">Sonstiges</option>
+              </select>
+              <button type="submit" class="btn btn-primary">Hinzufügen</button>
+            </div>
+          </form>
+
+          <div id="shopping-list-container" aria-live="polite"></div>
+        </section>
+
+        <!-- ==================== VIEW 5: AUSGABEN ==================== -->
+        <section id="view-expenses" class="view" aria-labelledby="heading-expenses" hidden>
+          <div class="view-header">
+            <div>
+              <p class="eyebrow">Finanzen</p>
+              <h1 id="heading-expenses">Ausgaben &amp; Bons</h1>
+              <p class="view-subtitle">Monatliche Ausgaben, Kategorien und Kassenbons.</p>
+            </div>
+            <button class="btn btn-primary" id="btn-open-receipt-modal" type="button">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 2v20l2-1 2 1 2-1 2 1 2-1 2 1 2-1 2 1V2l-2 1-2-1-2 1-2-1-2 1-2-1-2 1Z"/><line x1="12" y1="8" x2="12" y2="16"/><line x1="8" y1="12" x2="16" y2="12"/></svg>
+              <span>Bon scannen / einfügen</span>
+            </button>
+          </div>
+
+          <div class="kpi-grid kpi-grid-4">
+            <div class="kpi-card"><span class="kpi-label">Dieser Monat</span><span class="kpi-value" id="kpi-exp-current">0,00 €</span></div>
+            <div class="kpi-card"><span class="kpi-label">Letzter Monat</span><span class="kpi-value" id="kpi-exp-previous">0,00 €</span></div>
+            <div class="kpi-card"><span class="kpi-label">Ø pro Einkauf</span><span class="kpi-value" id="kpi-exp-avg">0,00 €</span></div>
+            <div class="kpi-card"><span class="kpi-label">Anzahl Bons</span><span class="kpi-value" id="kpi-exp-count">0</span></div>
+          </div>
+
+          <div class="charts-grid">
+            <div class="card"><div class="card-header"><h2>Ausgaben nach Kategorie</h2></div><div id="chart-categories" class="chart-box"></div></div>
+            <div class="card"><div class="card-header"><h2>Ausgaben pro Monat</h2></div><div id="chart-months" class="chart-box"></div></div>
+          </div>
+
+          <div class="card">
+            <div class="card-header"><h2>Letzte Kassenbons</h2></div>
+            <div id="receipts-list" class="receipts-list" aria-live="polite"></div>
+          </div>
+        </section>
+
+        <!-- ==================== VIEW 6: SCANNEN ==================== -->
+        <section id="view-scan" class="view" aria-labelledby="heading-scan" hidden>
+          <div class="view-header">
+            <div>
+              <p class="eyebrow">Barcode</p>
+              <h1 id="heading-scan">Scannen</h1>
+              <p class="view-subtitle">Barcodes per USB/Bluetooth-Handscanner oder Kamera einlagern &amp; entnehmen.</p>
+            </div>
+          </div>
+
+          <div class="card scan-mode-card">
+            <div class="mode-switch" role="radiogroup" aria-label="Scan-Modus">
+              <button type="button" class="mode-btn mode-in active" id="btn-mode-in" role="radio" aria-checked="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M12 5v14"/><path d="m19 12-7 7-7-7"/></svg>
+                <div><span class="mode-title">Rein · Einlagern</span><span class="mode-desc">Bestand erhöhen</span></div>
+              </button>
+              <button type="button" class="mode-btn mode-out" id="btn-mode-out" role="radio" aria-checked="false">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg>
+                <div><span class="mode-title">Raus · Entnehmen</span><span class="mode-desc">Verbrauch buchen</span></div>
+              </button>
+            </div>
+
+            <form id="scan-form" class="scan-form">
+              <div class="scan-input-wrap">
+                <label for="scan-barcode-input" class="sr-only">Barcode oder Aktionscode eingeben</label>
+                <input type="text" id="scan-barcode-input" class="scan-input" placeholder="Scanner bereit — Barcode scannen oder eingeben + Enter…" autocomplete="off" autocapitalize="off" spellcheck="false">
+                <button type="submit" class="btn btn-primary" id="btn-scan-submit">Senden</button>
+              </div>
+              <div class="scan-options-row">
+                <div class="form-row scan-option">
+                  <label for="scan-quantity">Menge</label>
+                  <input type="number" id="scan-quantity" class="input-number" min="1" step="1" value="1">
+                </div>
+                <div class="form-row scan-option">
+                  <label for="scan-location">Lagerort</label>
+                  <select id="scan-location" class="input-select">
+                    <option value="fridge">Kühlschrank</option>
+                    <option value="freezer">Gefrierfach</option>
+                    <option value="pantry">Vorrat</option>
+                    <option value="household">Bad &amp; Haushalt</option>
+                  </select>
+                </div>
+              </div>
+              <div class="scan-expiry-row" id="scan-expiry-row">
+                <label for="scan-expiry-date">Ablaufdatum (optional):</label>
+                <div class="scan-expiry-controls">
+                  <input type="date" id="scan-expiry-date" class="input-date">
+                  <div class="preset-chips">
+                    <button type="button" class="chip chip-sm" data-days="3">+3 T</button>
+                    <button type="button" class="chip chip-sm" data-days="7">+7 T</button>
+                    <button type="button" class="chip chip-sm" data-days="14">+14 T</button>
+                    <button type="button" class="chip chip-sm" data-days="30">+1 M</button>
+                    <button type="button" class="chip chip-sm" id="btn-clear-scan-date" title="Datum leeren">✕</button>
+                  </div>
+                </div>
+              </div>
+            </form>
+          </div>
+
+          <div class="scan-grid">
+            <div class="card">
+              <div class="card-header"><h2>Kamera-Scanner</h2><button type="button" class="btn btn-secondary btn-sm" id="btn-toggle-camera">Kamera starten</button></div>
+              <div id="camera-container" class="camera-container">
+                <div id="qr-reader" class="qr-reader" hidden></div>
+                <div id="camera-placeholder" class="empty-state compact">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
+                  <p>Tippe auf „Kamera starten“, um Barcodes oder Aktions-QR-Codes mit der Kamera zu erfassen.</p>
+                </div>
+                <div id="camera-error" class="inline-alert" hidden></div>
+              </div>
+            </div>
+            <div class="card">
+              <div class="card-header"><h2>Letzte Scans</h2><button type="button" class="btn btn-ghost btn-sm" id="btn-clear-scan-history">Leeren</button></div>
+              <div id="scan-history-list" class="scan-history-list"></div>
+            </div>
+          </div>
+
+          <details class="card qr-action-card" id="action-qr-details">
+            <summary class="qr-summary">
+              <div>
+                <h2>Aktions-QR-Codes für den Kühlschrank</h2>
+                <p class="muted-text">Ausdrucken und an den Kühlschrank kleben, um den Modus per Scan umzuschalten.</p>
+              </div>
+              <span class="summary-chevron" aria-hidden="true">▾</span>
+            </summary>
+            <div class="qr-action-body">
+              <div class="qr-cards-grid">
+                <div class="qr-print-tile qr-tile-in">
+                  <div class="qr-svg-box" id="qr-code-in" aria-label="QR Code für Modus Rein"></div>
+                  <span class="badge badge-fresh">✓ REIN · EINLAGERN</span>
+                  <code>FRIDGE:MODE:IN</code>
+                </div>
+                <div class="qr-print-tile qr-tile-out">
+                  <div class="qr-svg-box" id="qr-code-out" aria-label="QR Code für Modus Raus"></div>
+                  <span class="badge badge-expired">✕ RAUS · ENTNEHMEN</span>
+                  <code>FRIDGE:MODE:OUT</code>
+                </div>
+              </div>
+              <div class="qr-print-actions"><button type="button" class="btn btn-secondary" id="btn-print-qr">QR-Codes drucken</button></div>
+            </div>
+          </details>
+        </section>
+      </main>
+    </div>
+
+    <!-- ==================== MOBILE BOTTOM BAR (6 VIEWS) ==================== -->
+    <nav class="bottom-nav" role="tablist" aria-label="Mobile Navigation">
+      <button class="bottom-nav-item active" data-tab="inventory" role="tab" aria-selected="true" type="button">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="5" y="2" width="14" height="20" rx="3"/><line x1="5" y1="9" x2="19" y2="9"/></svg><span>Vorrat</span>
+      </button>
+      <button class="bottom-nav-item" data-tab="meal-plan" role="tab" aria-selected="false" type="button">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg><span>Plan</span>
+      </button>
+      <button class="bottom-nav-item" data-tab="recipes" role="tab" aria-selected="false" type="button">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 2v7c0 1.1.9 2 2 2h4a2 2 0 0 0 2-2V2"/><path d="M7 2v20"/><path d="M21 15V2a5 5 0 0 0-5 5v6c0 1.1.9 2 2 2h3Zm0 0v7"/></svg><span>Rezepte</span>
+      </button>
+      <button class="bottom-nav-item" data-tab="shopping" role="tab" aria-selected="false" type="button">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="9" cy="21" r="1"/><circle cx="20" cy="21" r="1"/><path d="M1 1h4l2.68 13.39a2 2 0 0 0 2 1.61h9.72a2 2 0 0 0 2-1.61L23 6H6"/></svg><span>Einkauf</span>
+      </button>
+      <button class="bottom-nav-item" data-tab="expenses" role="tab" aria-selected="false" type="button">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 2v20l2-1 2 1 2-1 2 1 2-1 2 1 2-1 2 1V2l-2 1-2-1-2 1-2-1-2 1-2-1-2 1Z"/><path d="M14 8H8"/><path d="M16 12H8"/></svg><span>Ausgaben</span>
+      </button>
+      <button class="bottom-nav-item bottom-nav-scan" data-tab="scan" role="tab" aria-selected="false" type="button">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/><line x1="7" y1="12" x2="17" y2="12"/></svg><span>Scannen</span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- ==================== MODALS ==================== -->
+
+  <!-- Add / Edit Inventory Item -->
+  <dialog id="modal-item" class="modal" aria-labelledby="modal-item-title">
+    <form method="dialog" id="form-item" class="modal-box">
+      <div class="modal-header"><h2 id="modal-item-title">Artikel hinzufügen</h2><button type="button" class="btn btn-icon btn-ghost modal-close" data-close="modal-item" aria-label="Schließen">✕</button></div>
+      <div class="modal-body">
+        <input type="hidden" id="item-id">
+        <div class="form-row"><label for="item-name">Name *</label><input type="text" id="item-name" required placeholder="z. B. Vollmilch 3,5%"></div>
+        <div class="form-grid-2">
+          <div class="form-row"><label for="item-qty">Menge *</label><input type="number" id="item-qty" min="1" step="1" value="1" required></div>
+          <div class="form-row"><label for="item-unit">Einheit</label><input type="text" id="item-unit" value="Stk" placeholder="Stk, g, ml, l"></div>
+        </div>
+        <div class="form-grid-2">
+          <div class="form-row"><label for="item-location">Lagerort</label><select id="item-location"><option value="fridge">Kühlschrank</option><option value="freezer">Gefrierfach</option><option value="pantry">Vorrat</option><option value="household">Bad &amp; Haushalt</option></select></div>
+          <div class="form-row"><label for="item-category">Kategorie</label><input type="text" id="item-category" list="item-category-options" placeholder="z. B. Milchprodukte"><datalist id="item-category-options"><option value="Milchprodukte"></option><option value="Obst &amp; Gemüse"></option><option value="Fleisch &amp; Fisch"></option><option value="Getränke"></option><option value="Vorrat"></option><option value="Tiefkühl"></option><option value="Drogerie &amp; Bad"></option><option value="Haushalt"></option><option value="Sonstiges"></option></datalist></div>
+        </div>
+        <div class="form-grid-2">
+          <div class="form-row">
+            <label for="item-expiry">Ablaufdatum</label>
+            <input type="date" id="item-expiry">
+            <div class="expiry-quick-row" role="group" aria-label="Ablaufdatum schnell setzen">
+              <button type="button" class="btn btn-sm btn-secondary expiry-quick" data-expiry-days="3">+3 T</button>
+              <button type="button" class="btn btn-sm btn-secondary expiry-quick" data-expiry-days="7">+7 T</button>
+              <button type="button" class="btn btn-sm btn-secondary expiry-quick" data-expiry-days="14">+14 T</button>
+              <button type="button" class="btn btn-sm btn-ghost expiry-quick" data-expiry-clear="1">Kein Datum</button>
+            </div>
+          </div>
+          <div class="form-row"><label for="item-barcode">Barcode (optional)</label><input type="text" id="item-barcode" placeholder="EAN / GTIN"></div>
+        </div>
+        <div class="form-grid-2">
+          <div class="form-row">
+            <label for="item-min-quantity">Mindestbestand (Auto-Nachkauf)</label>
+            <input type="number" id="item-min-quantity" min="0" step="1" value="0">
+            <span class="field-hint">0 = aus; fällt der Bestand darunter, wird automatisch auf die Einkaufsliste gesetzt</span>
+          </div>
+          <div class="form-row">
+            <label>Favorit</label>
+            <label class="checkbox-row item-favorite-toggle" for="item-is-favorite">
+              <input type="checkbox" id="item-is-favorite">
+              <span>★ Als Favorit markieren</span>
+            </label>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-danger-outline" id="btn-delete-item" hidden>Löschen</button>
+        <div class="modal-footer-right"><button type="button" class="btn btn-ghost" data-close="modal-item">Abbrechen</button><button type="submit" class="btn btn-primary" id="btn-save-item">Speichern</button></div>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Plan Meal -->
+  <dialog id="modal-meal" class="modal" aria-labelledby="modal-meal-title">
+    <form method="dialog" id="form-meal" class="modal-box">
+      <div class="modal-header"><h2 id="modal-meal-title">Mahlzeit planen</h2><button type="button" class="btn btn-icon btn-ghost modal-close" data-close="modal-meal" aria-label="Schließen">✕</button></div>
+      <div class="modal-body">
+        <input type="hidden" id="meal-id">
+        <div class="form-grid-2">
+          <div class="form-row"><label for="meal-date">Datum *</label><input type="date" id="meal-date" required></div>
+          <div class="form-row"><label for="meal-slot">Mahlzeit *</label><select id="meal-slot"><option value="breakfast">Frühstück</option><option value="lunch">Mittagessen</option><option value="dinner">Abendessen</option><option value="snack">Snack</option></select></div>
+        </div>
+        <div class="form-row">
+          <label for="meal-recipe">Gespeichertes Rezept (optional)</label>
+          <select id="meal-recipe"><option value="">— Freie Mahlzeit —</option></select>
+        </div>
+        <div class="form-row"><label for="meal-text">Mahlzeit / Notiz</label><input type="text" id="meal-text" placeholder="z. B. Linsensuppe mit Brot"></div>
+        <div class="form-row"><label>Anzahl Personen</label>
+          <div class="stepper stepper-form" role="group" aria-label="Anzahl Personen">
+            <button type="button" class="stepper-btn" id="meal-servings-minus" aria-label="Personen verringern">−</button>
+            <span class="stepper-val" id="meal-servings-val">2 Personen</span>
+            <button type="button" class="stepper-btn" id="meal-servings-plus" aria-label="Personen erhöhen">+</button>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-danger-outline" id="btn-delete-meal" hidden>Löschen</button>
+        <div class="modal-footer-right"><button type="button" class="btn btn-ghost" data-close="modal-meal">Abbrechen</button><button type="submit" class="btn btn-primary">Einplanen</button></div>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Recipe Detail Drawer -->
+  <dialog id="modal-recipe-detail" class="modal modal-drawer" aria-labelledby="detail-recipe-title">
+    <div class="modal-box">
+      <div class="modal-header">
+        <div class="detail-header-text"><p class="eyebrow" id="detail-recipe-meta"></p><h2 id="detail-recipe-title">Rezept</h2></div>
+        <button type="button" class="btn btn-icon btn-ghost modal-close" data-close="modal-recipe-detail" aria-label="Schließen">✕</button>
+      </div>
+      <div class="modal-body detail-body" id="detail-recipe-body"></div>
+      <div class="modal-footer detail-footer" id="detail-recipe-footer"></div>
+    </div>
+  </dialog>
+
+  <!-- New / Edit Recipe Modal -->
+  <dialog id="modal-recipe" class="modal modal-box-lg" aria-labelledby="modal-recipe-title">
+    <form method="dialog" id="form-recipe" class="modal-box">
+      <div class="modal-header"><h2 id="modal-recipe-title">Neues Rezept</h2><button type="button" class="btn btn-icon btn-ghost modal-close" data-close="modal-recipe" aria-label="Schließen">✕</button></div>
+      <div class="modal-body">
+        <div id="recipe-import-note" class="inline-alert" hidden></div>
+        <input type="hidden" id="recipe-id">
+        <div class="form-row"><label for="recipe-title">Rezeptname *</label><input type="text" id="recipe-title" required placeholder="z. B. Cremige Gemüsepasta"></div>
+        <div class="form-row"><label for="recipe-description">Kurzbeschreibung</label><input type="text" id="recipe-description" placeholder="Ein Satz über das Gericht"></div>
+        <div class="form-grid-3">
+          <div class="form-row"><label for="recipe-prep">Vorbereitung (Min.)</label><input type="number" id="recipe-prep" min="0" value="15"></div>
+          <div class="form-row"><label for="recipe-cook">Kochzeit (Min.)</label><input type="number" id="recipe-cook" min="0" value="20"></div>
+          <div class="form-row"><label for="recipe-servings">Portionen</label><input type="number" id="recipe-servings" min="1" value="2"></div>
+        </div>
+        <div class="form-grid-2">
+          <div class="form-row"><label for="recipe-image-url">Bild-URL (optional)</label><input type="url" id="recipe-image-url" placeholder="https://…"></div>
+          <div class="form-row"><label for="recipe-source-url">Quell-URL (optional)</label><input type="url" id="recipe-source-url" placeholder="https://www.chefkoch.de/…"></div>
+        </div>
+        <div class="form-row">
+          <div class="row-between"><label>Zutaten</label><button type="button" class="btn btn-sm btn-secondary" id="btn-add-ingredient-row">+ Zutat</button></div>
+          <div id="recipe-ingredients-editor" class="ingredients-editor"></div>
+        </div>
+        <div class="form-row">
+          <div class="row-between"><label>Schritt-für-Schritt-Anleitung</label><button type="button" class="btn btn-sm btn-secondary" id="btn-add-step-row">+ Schritt</button></div>
+          <div id="recipe-steps-editor" class="steps-editor"></div>
+        </div>
+        <div class="form-row"><label for="recipe-instructions">Notizen (optional)</label><textarea id="recipe-instructions" rows="2" placeholder="Zusätzliche Hinweise…"></textarea></div>
+      </div>
+      <div class="modal-footer">
+        <div class="modal-footer-right"><button type="button" class="btn btn-ghost" data-close="modal-recipe">Abbrechen</button><button type="submit" class="btn btn-primary">Rezept speichern</button></div>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Import Recipe from URL -->
+  <dialog id="modal-import-recipe" class="modal" aria-labelledby="modal-import-title">
+    <form method="dialog" id="form-import-recipe" class="modal-box">
+      <div class="modal-header"><h2 id="modal-import-title">Rezept von URL importieren</h2><button type="button" class="btn btn-icon btn-ghost modal-close" data-close="modal-import-recipe" aria-label="Schließen">✕</button></div>
+      <div class="modal-body">
+        <p class="muted-text">Füge einen Rezept-Link ein (z. B. von Chefkoch oder Instagram). Wir laden die Zutaten und Schritte und öffnen das Rezept zur Kontrolle vor dem Speichern.</p>
+        <div class="form-row"><label for="import-url">Rezept-URL *</label><input type="url" id="import-url" required placeholder="https://www.chefkoch.de/... oder Instagram Reel Link"></div>
+        <div id="import-error" class="inline-alert" hidden></div>
+        <div id="import-job-status" class="inline-alert" hidden aria-live="polite"></div>
+      </div>
+      <div class="modal-footer">
+        <div class="modal-footer-right">
+          <button type="button" class="btn btn-ghost" data-close="modal-import-recipe">Abbrechen</button>
+          <button type="button" class="btn btn-secondary" id="btn-import-async">Im Hintergrund importieren</button>
+          <button type="submit" class="btn btn-primary" id="btn-import-submit">Rezept laden</button>
+        </div>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Shopping Checkout -->
+  <dialog id="modal-checkout" class="modal" aria-labelledby="modal-checkout-title">
+    <form method="dialog" id="form-checkout" class="modal-box">
+      <div class="modal-header"><h2 id="modal-checkout-title">Einkauf abschließen</h2><button type="button" class="btn btn-icon btn-ghost modal-close" data-close="modal-checkout" aria-label="Schließen">✕</button></div>
+      <div class="modal-body">
+        <p class="muted-text">Abgehakte Artikel werden in den Kühlschrank übernommen und optional als Ausgabe verbucht.</p>
+        <div class="form-row"><label for="checkout-store">Laden (optional)</label><input type="text" id="checkout-store" placeholder="z. B. Rewe, Aldi, Lidl"></div>
+        <div class="form-row"><label for="checkout-total">Gesamtbetrag in € (optional)</label><input type="number" id="checkout-total" min="0" step="0.01" placeholder="0.00"></div>
+      </div>
+      <div class="modal-footer"><div class="modal-footer-right"><button type="button" class="btn btn-ghost" data-close="modal-checkout">Abbrechen</button><button type="submit" class="btn btn-primary">Abschließen</button></div></div>
+    </form>
+  </dialog>
+
+  <!-- Receipt Parse & Save -->
+  <dialog id="modal-receipt" class="modal modal-box-lg" aria-labelledby="modal-receipt-title">
+    <form method="dialog" id="form-receipt" class="modal-box">
+      <div class="modal-header"><h2 id="modal-receipt-title">Bon scannen / einfügen</h2><button type="button" class="btn btn-icon btn-ghost modal-close" data-close="modal-receipt" aria-label="Schließen">✕</button></div>
+      <div class="modal-body">
+        <div class="form-row">
+          <div class="row-between"><label for="receipt-raw-text">Kassenbon-Text einfügen oder Datei hochladen</label><label class="btn btn-sm btn-secondary file-upload-btn">Textdatei wählen<input type="file" id="receipt-file-input" accept=".txt,.csv,.log,text/plain" hidden></label></div>
+          <textarea id="receipt-raw-text" rows="5" placeholder="Kassenbon-Text hier einfügen…"></textarea>
+          <div class="row-end"><button type="button" class="btn btn-secondary" id="btn-parse-receipt">Bon analysieren</button></div>
+        </div>
+        <div id="receipt-parsed-section" class="parsed-section" hidden>
+          <hr class="divider">
+          <div class="form-grid-3">
+            <div class="form-row"><label for="receipt-store">Laden</label><input type="text" id="receipt-store" placeholder="z. B. REWE"></div>
+            <div class="form-row"><label for="receipt-date">Datum</label><input type="date" id="receipt-date"></div>
+            <div class="form-row"><label for="receipt-total">Gesamt (€)</label><input type="number" id="receipt-total" step="0.01" min="0"></div>
+          </div>
+          <div class="form-row"><div class="row-between"><label>Erkannte Positionen</label><button type="button" class="btn btn-sm btn-secondary" id="btn-add-receipt-line">+ Position</button></div><div id="receipt-lines-editor" class="receipt-lines-editor"></div></div>
+          <label class="checkbox-row"><input type="checkbox" id="receipt-add-to-fridge" checked><span>Artikel auch in den Kühlschrank legen</span></label>
+        </div>
+      </div>
+      <div class="modal-footer"><div class="modal-footer-right"><button type="button" class="btn btn-ghost" data-close="modal-receipt">Abbrechen</button><button type="submit" class="btn btn-primary" id="btn-save-receipt" disabled>Speichern</button></div></div>
+    </form>
+  </dialog>
+
+  <!-- Confirmation Dialog -->
+  <dialog id="modal-confirm" class="modal" aria-labelledby="modal-confirm-title">
+    <div class="modal-box">
+      <div class="modal-header"><h2 id="modal-confirm-title">Wirklich löschen?</h2><button type="button" class="btn btn-icon btn-ghost modal-close" data-close="modal-confirm" aria-label="Schließen">✕</button></div>
+      <div class="modal-body"><p id="modal-confirm-text" class="muted-text"></p></div>
+      <div class="modal-footer"><div class="modal-footer-right"><button type="button" class="btn btn-ghost" data-close="modal-confirm">Abbrechen</button><button type="button" class="btn btn-danger" id="btn-confirm-yes">Ja, löschen</button></div></div>
+    </div>
+  </dialog>
+
+  <div id="toast-container" class="toast-container" aria-live="polite" aria-atomic="true"></div>
+
+  <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js" defer></script>
+  <script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.min.js" defer></script>
+  <script src="app.js" defer></script>
+</body>
+</html>

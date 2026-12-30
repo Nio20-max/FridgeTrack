@@ -1,0 +1,1890 @@
+"""Integration and unit tests for FridgeTrack backend."""
+
+from __future__ import annotations
+
+import gzip
+import json
+import urllib.error
+import urllib.parse
+import zlib
+from datetime import date, timedelta
+from unittest.mock import patch
+
+import pytest
+from fastapi.testclient import TestClient
+
+import app as app_module
+
+
+@pytest.fixture()
+def client(tmp_path, monkeypatch):
+    db_file = tmp_path / "test_fridgetrack.db"
+    monkeypatch.setenv("FRIDGETRACK_DB_PATH", str(db_file))
+    app_module.init_db(str(db_file))
+    with TestClient(app_module.app) as c:
+        yield c
+
+
+def test_health(client: TestClient):
+    resp = client.get("/api/health")
+    assert resp.status_code == 200
+    assert resp.json() == {"status": "ok", "version": "1.0.0"}
+
+
+def test_inventory_crud_sorting_and_filters(client: TestClient):
+    today = date.today()
+    expired_date = (today - timedelta(days=2)).isoformat()
+    soon_date = (today + timedelta(days=2)).isoformat()
+    fresh_date = (today + timedelta(days=10)).isoformat()
+
+    r1 = client.post(
+        "/api/items",
+        json={"name": "Milch", "location": "fridge", "expiry_date": soon_date, "quantity": 2},
+    )
+    r2 = client.post(
+        "/api/items",
+        json={"name": "Joghurt", "location": "fridge", "expiry_date": expired_date, "quantity": 1},
+    )
+    r3 = client.post(
+        "/api/items",
+        json={"name": "Nudeln", "location": "pantry", "expiry_date": fresh_date, "quantity": 3},
+    )
+    r4 = client.post(
+        "/api/items",
+        json={"name": "Salz", "location": "pantry", "expiry_date": None, "quantity": 1},
+    )
+    assert r1.status_code == 201
+    assert r2.status_code == 201
+    assert r3.status_code == 201
+    assert r4.status_code == 201
+
+    # Sorted by expiry_date ASC with nulls last
+    items = client.get("/api/items").json()
+    assert [it["name"] for it in items] == ["Joghurt", "Milch", "Nudeln", "Salz"]
+    assert [it["expiry_status"] for it in items] == ["expired", "soon", "fresh", "none"]
+
+    # Location filter
+    pantry = client.get("/api/items?location=pantry").json()
+    assert [it["name"] for it in pantry] == ["Nudeln", "Salz"]
+
+    # Search filter
+    search = client.get("/api/items?search=jog").json()
+    assert [it["name"] for it in search] == ["Joghurt"]
+
+    # Expiring within 3 days filter
+    expiring = client.get("/api/items?expiring_days=3").json()
+    assert [it["name"] for it in expiring] == ["Joghurt", "Milch"]
+
+    # Update item
+    milch_id = r1.json()["id"]
+    upd = client.put(f"/api/items/{milch_id}", json={"quantity": 5, "notes": "Vollmilch"})
+    assert upd.status_code == 200
+    assert upd.json()["quantity"] == 5
+    assert upd.json()["notes"] == "Vollmilch"
+
+    # Adjust -1 then delete via adjust to 0 with auto_add_to_shopping
+    adj1 = client.post(f"/api/items/{milch_id}/adjust", json={"delta": -1, "auto_add_to_shopping": True})
+    assert adj1.status_code == 200
+    assert adj1.json()["deleted"] is False
+    assert adj1.json()["item"]["quantity"] == 4
+
+    joghurt_id = r2.json()["id"]
+    adj2 = client.post(f"/api/items/{joghurt_id}/adjust", json={"delta": -1, "auto_add_to_shopping": True})
+    assert adj2.status_code == 200
+    assert adj2.json()["deleted"] is True
+    assert adj2.json()["shopping_item"]["name"] == "Joghurt"
+
+    # Delete item directly
+    nudeln_id = r3.json()["id"]
+    del_resp = client.delete(f"/api/items/{nudeln_id}")
+    assert del_resp.status_code == 200
+    assert client.delete(f"/api/items/{nudeln_id}").status_code == 404
+
+
+def test_action_qr_codes(client: TestClient):
+    r_in = client.post("/api/scan", json={"code": "FRIDGE:MODE:IN"})
+    assert r_in.status_code == 200
+    assert r_in.json() == {"action": "mode_change", "mode": "in", "message": "Modus: Einlagern"}
+
+    r_out = client.post("/api/scan", json={"code": "FRIDGE:MODE:OUT"})
+    assert r_out.status_code == 200
+    assert r_out.json() == {"action": "mode_change", "mode": "out", "message": "Modus: Entnehmen"}
+
+
+def test_lookup_cache_and_fefo_scan(client: TestClient):
+    fake_off_payload = json.dumps(
+        {
+            "status": 1,
+            "product": {
+                "product_name_de": "Haferdrink Barista",
+                "brands": "Oatly",
+                "categories": "Milchalternativen, Getränke",
+                "quantity": "1L",
+                "image_front_url": "https://example.com/oatly.jpg",
+            },
+        }
+    ).encode("utf-8")
+
+    class FakeResp:
+        status = 200
+
+        def read(self):
+            return fake_off_payload
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    with patch("services.urllib.request.urlopen", return_value=FakeResp()) as mock_open:
+        res1 = client.get("/api/lookup/7394376616501")
+        assert res1.status_code == 200
+        data1 = res1.json()
+        assert data1["found"] is True
+        assert data1["name"] == "Oatly Haferdrink Barista"
+        assert data1["brand"] == "Oatly"
+        assert data1["category"] == "Milchalternativen"
+        assert data1["unit"] == "1L"
+        assert data1["image_url"] == "https://example.com/oatly.jpg"
+        assert mock_open.call_count == 1
+        req = mock_open.call_args[0][0]
+        assert req.full_url.startswith("https://world.openfoodfacts.org/api/v2/product/7394376616501.json?")
+        assert "fields=" in req.full_url
+        assert "product_name_de" in req.full_url
+        assert "categories_tags" in req.full_url
+        assert req.get_header("User-agent") == "FridgeTrack/1.0 (http://localhost:8790)"
+        assert mock_open.call_args[1]["timeout"] == 6.0
+
+        # Second call hits local products cache
+        res2 = client.get("/api/lookup/7394376616501")
+        assert res2.status_code == 200
+        assert res2.json()["name"] == "Oatly Haferdrink Barista"
+        assert mock_open.call_count == 1
+
+    # Scan in two batches with different expiry dates
+    later = (date.today() + timedelta(days=20)).isoformat()
+    sooner = (date.today() + timedelta(days=5)).isoformat()
+
+    s1 = client.post(
+        "/api/scan",
+        json={"code": "7394376616501", "mode": "in", "quantity": 1, "expiry_date": later},
+    )
+    assert s1.status_code == 200
+    assert s1.json()["action"] == "created"
+    assert s1.json()["item"]["name"] == "Oatly Haferdrink Barista"
+
+    s2 = client.post(
+        "/api/scan",
+        json={"code": "7394376616501", "mode": "in", "quantity": 2, "expiry_date": sooner},
+    )
+    assert s2.status_code == 200
+    assert s2.json()["action"] == "created"
+
+    # Scan in again with same expiry_date -> increments
+    s3 = client.post(
+        "/api/scan",
+        json={"code": "7394376616501", "mode": "in", "quantity": 1, "expiry_date": later},
+    )
+    assert s3.status_code == 200
+    assert s3.json()["action"] == "incremented"
+    assert s3.json()["item"]["quantity"] == 2
+
+    # Scan out -> FEFO takes from `sooner` first
+    out1 = client.post("/api/scan", json={"code": "7394376616501", "mode": "out", "quantity": 1})
+    assert out1.status_code == 200
+    assert out1.json()["item"]["expiry_date"] == sooner
+    assert out1.json()["item"]["quantity"] == 1
+
+    # Scan out again -> `sooner` hits 0 and is removed & added to shopping list
+    out2 = client.post(
+        "/api/scan",
+        json={"code": "7394376616501", "mode": "out", "quantity": 1, "auto_add_to_shopping": True},
+    )
+    assert out2.status_code == 200
+    assert out2.json()["action"] == "removed"
+    assert out2.json()["shopping_item"]["name"] == "Oatly Haferdrink Barista"
+
+    remaining = client.get("/api/items?search=Haferdrink").json()
+    assert len(remaining) == 1
+    assert remaining[0]["expiry_date"] == later
+    assert remaining[0]["quantity"] == 2
+
+
+def test_shopping_crud_and_checkout(client: TestClient):
+    s1 = client.post("/api/shopping", json={"name": "Äpfel", "quantity": 4, "checked": True})
+    s2 = client.post("/api/shopping", json={"name": "Brot", "quantity": 1, "checked": False})
+    assert s1.status_code == 201
+    assert s2.status_code == 201
+
+    s2_id = s2.json()["id"]
+    upd = client.put(f"/api/shopping/{s2_id}", json={"checked": True})
+    assert upd.status_code == 200
+    assert upd.json()["checked"] is True
+
+    # Uncheck Brot so only Äpfel is checked out
+    client.put(f"/api/shopping/{s2_id}", json={"checked": False})
+
+    co = client.post("/api/shopping/checkout", json={"store": "REWE", "total_cents": 350})
+    assert co.status_code == 200
+    assert co.json()["moved_count"] == 1
+    assert co.json()["receipt_id"] is not None
+
+    remaining_shopping = client.get("/api/shopping").json()
+    assert [it["name"] for it in remaining_shopping] == ["Brot"]
+
+    inv = client.get("/api/items?search=Äpfel").json()
+    assert len(inv) == 1
+    assert inv[0]["quantity"] == 4
+
+
+def test_empty_fresh_database(client: TestClient):
+    assert client.get("/api/items").json() == []
+    assert client.get("/api/recipes").json() == []
+    assert client.get("/api/shopping").json() == []
+    assert client.get("/api/meal-plan").json() == []
+    assert client.get("/api/receipts").json() == []
+
+
+def _create_omelett(client: TestClient) -> dict:
+    cr = client.post(
+        "/api/recipes",
+        json={
+            "name": "Gemüse-Omelett",
+            "servings": 2,
+            "prep_minutes": 10,
+            "cook_minutes": 15,
+            "image_url": "https://example.com/omelett.jpg",
+            "source_url": "https://example.com/rezept/omelett",
+            "steps": ["Eier verquirlen", "Gemüse anbraten", "Stocken lassen"],
+            "ingredients": [
+                {"name": "Eier", "quantity": 3, "unit": "Stk"},
+                {"name": "Milch", "quantity": 50, "unit": "ml"},
+                {"name": "Käse", "quantity": 40, "unit": "g"},
+                {"name": "Paprika", "quantity": 1, "unit": "Stk"},
+                {"name": "Tomaten", "quantity": 1, "unit": "Stk"},
+            ],
+        },
+    )
+    assert cr.status_code == 201
+    return cr.json()
+
+
+def test_recipes_enhanced_fields_matching_missing_and_cook(client: TestClient):
+    assert client.get("/api/recipes").json() == []
+
+    omelett = _create_omelett(client)
+    rid = omelett["id"]
+    assert omelett["cook_minutes"] == 15
+    assert omelett["image_url"] == "https://example.com/omelett.jpg"
+    assert omelett["source_url"] == "https://example.com/rezept/omelett"
+    assert omelett["steps"] == ["Eier verquirlen", "Gemüse anbraten", "Stocken lassen"]
+    assert all(isinstance(i["quantity"], float) for i in omelett["ingredients"])
+
+    detail = client.get(f"/api/recipes/{rid}")
+    assert detail.status_code == 200
+    assert detail.json()["steps"] == omelett["steps"]
+    assert detail.json()["cook_minutes"] == 15
+
+    # Add some ingredients (Eier, Milch, Käse) -> 3/5 matched
+    client.post("/api/items", json={"name": "Bio-Eier", "quantity": 6})
+    client.post("/api/items", json={"name": "Vollmilch", "quantity": 1})
+    client.post("/api/items", json={"name": "Gouda Käse", "quantity": 1})
+
+    recipes = client.get("/api/recipes").json()
+    omelett = next(r for r in recipes if r["id"] == rid)
+    assert omelett["match_percent"] == 60
+    assert omelett["missing_count"] == 2
+
+    # Add missing (Paprika, Tomaten) to shopping list
+    add_missing = client.post(f"/api/recipes/{rid}/add-missing")
+    assert add_missing.status_code == 200
+    assert add_missing.json()["added_count"] == 2
+    shopping_names = {it["name"] for it in client.get("/api/shopping").json()}
+    assert {"Paprika", "Tomaten"}.issubset(shopping_names)
+
+    # Cook recipe -> decrements matched in-stock ingredients
+    cook = client.post(f"/api/recipes/{rid}/cook")
+    assert cook.status_code == 200
+    assert len(cook.json()["decremented_items"]) == 3
+    eier = client.get("/api/items?search=Bio-Eier").json()
+    assert eier[0]["quantity"] == 5
+
+    # Update all new fields and steps fallback from instructions
+    up = client.put(
+        f"/api/recipes/{rid}",
+        json={
+            "servings": 4,
+            "cook_minutes": 25,
+            "image_url": "https://example.com/new.jpg",
+            "source_url": "https://example.com/new",
+            "instructions": "Schritt A\nSchritt B",
+            "steps": [],
+        },
+    )
+    assert up.status_code == 200
+    assert up.json()["servings"] == 4
+    assert up.json()["cook_minutes"] == 25
+    assert up.json()["image_url"] == "https://example.com/new.jpg"
+    assert up.json()["source_url"] == "https://example.com/new"
+    assert up.json()["steps"] == ["Schritt A", "Schritt B"]
+    assert client.delete(f"/api/recipes/{rid}").status_code == 200
+    assert client.get(f"/api/recipes/{rid}").status_code == 404
+
+
+def test_recipe_servings_scaling(client: TestClient):
+    rec = client.post(
+        "/api/recipes",
+        json={
+            "name": "Pasta",
+            "servings": 2,
+            "ingredients": [{"name": "Spaghetti", "quantity": 250, "unit": "g"}],
+        },
+    ).json()
+    rid = rec["id"]
+
+    # 4 servings -> 500 g scaled
+    add = client.post(f"/api/recipes/{rid}/add-missing", json={"servings": 4})
+    assert add.status_code == 200
+    assert add.json()["servings"] == 4
+    assert add.json()["items"][0]["quantity"] == 500
+
+    # Cook with 4 servings (factor 2) -> decrements 2 units from stock
+    client.put(f"/api/recipes/{rid}", json={"servings": 2})
+    for s in client.get("/api/shopping").json():
+        client.delete(f"/api/shopping/{s['id']}")
+    client.post("/api/items", json={"name": "Spaghetti", "quantity": 10, "unit": "g"})
+    cook = client.post(f"/api/recipes/{rid}/cook", json={"servings": 4})
+    assert cook.status_code == 200
+    assert cook.json()["servings"] == 4
+    assert cook.json()["decremented_items"] == ["Spaghetti"]
+    assert client.get("/api/items?search=Spaghetti").json()[0]["quantity"] == 8
+
+
+def test_german_receipt_parser_and_stats(client: TestClient):
+    raw_bon = """
+    REWE Markt GmbH
+    Musterstraße 12
+    29.12.2026 10:15
+    BIO TOMATEN RISPE        2,49 B
+    VOLLMILCH 3,5%           1,19 B
+    HÄHNCHENBRUSTFILET       4,99 B
+    PFAND 0,25               0,25 A
+    ZWISCHENSUMME            8,92
+    SUMME EUR                8,67
+    MWST 7%                  0,57
+    EC-KARTE                 8,67
+    """
+    parsed = client.post("/api/receipts/parse", json={"raw_text": raw_bon})
+    assert parsed.status_code == 200
+    pdata = parsed.json()
+    assert pdata["store"] == "REWE"
+    assert pdata["receipt_date"] == "2026-12-29"
+    assert pdata["total_cents"] == 867
+    assert len(pdata["items"]) == 3
+    cats = {it["name"]: it["category"] for it in pdata["items"]}
+    assert cats["BIO TOMATEN RISPE"] == "Obst & Gemüse"
+    assert cats["VOLLMILCH 3,5%"] == "Milchprodukte"
+    assert cats["HÄHNCHENBRUSTFILET"] == "Fleisch & Fisch"
+
+    # Save receipt with add_to_inventory=True
+    saved = client.post(
+        "/api/receipts",
+        json={
+            "store": pdata["store"],
+            "receipt_date": date.today().isoformat(),
+            "total_cents": pdata["total_cents"],
+            "items": pdata["items"],
+            "add_to_inventory": True,
+        },
+    )
+    assert saved.status_code == 201
+    rid = saved.json()["id"]
+
+    inv = client.get("/api/items?search=VOLLMILCH").json()
+    assert len(inv) == 1
+
+    ym = date.today().strftime("%Y-%m")
+    listed = client.get(f"/api/receipts?month={ym}").json()
+    assert len(listed) == 1
+
+    stats = client.get("/api/stats/spending?months=6").json()
+    assert stats["receipt_count"] == 1
+    assert stats["current_month_cents"] == 867
+    assert stats["avg_receipt_cents"] == 867
+    assert stats["by_store"]["REWE"] == 867
+    assert len(stats["by_month"]) == 6
+
+    assert client.delete(f"/api/receipts/{rid}").status_code == 200
+
+
+def test_validation_dates_whitespace_and_quantity(client: TestClient):
+    # Invalid ISO dates rejected (422)
+    assert (
+        client.post("/api/items", json={"name": "Milch", "expiry_date": "29.12.2026"}).status_code
+        == 422
+    )
+    assert (
+        client.post("/api/items", json={"name": "Milch", "expiry_date": "not-a-date"}).status_code
+        == 422
+    )
+    assert (
+        client.post("/api/scan", json={"code": "123456", "expiry_date": "2026-13-45"}).status_code
+        == 422
+    )
+    assert (
+        client.post("/api/receipts", json={"receipt_date": "invalid-date", "items": []}).status_code
+        == 422
+    )
+
+    # Empty / whitespace dates normalized to None
+    r_empty_date = client.post("/api/items", json={"name": "Mehl", "expiry_date": "   "})
+    assert r_empty_date.status_code == 201
+    assert r_empty_date.json()["expiry_date"] is None
+    item_id = r_empty_date.json()["id"]
+
+    # Invalid date on ItemUpdate rejected; whitespace date normalized to None
+    assert client.put(f"/api/items/{item_id}", json={"expiry_date": "bad"}).status_code == 422
+    r_upd_date = client.put(f"/api/items/{item_id}", json={"expiry_date": "  "})
+    assert r_upd_date.status_code == 200
+    assert r_upd_date.json()["expiry_date"] is None
+
+    # Quantity 0 rejected on ItemCreate
+    assert client.post("/api/items", json={"name": "Butter", "quantity": 0}).status_code == 422
+
+    # Whitespace-only name rejected and padded names stripped
+    assert client.post("/api/items", json={"name": "   "}).status_code == 422
+    assert client.put(f"/api/items/{item_id}", json={"name": "   "}).status_code == 422
+    assert client.post("/api/shopping", json={"name": "  \t "}).status_code == 422
+    assert client.post("/api/recipes", json={"name": "   "}).status_code == 422
+
+    s_item = client.post("/api/shopping", json={"name": "  Käse  "}).json()
+    assert s_item["name"] == "Käse"
+    assert client.put(f"/api/shopping/{s_item['id']}", json={"name": "   "}).status_code == 422
+
+    rec = client.post("/api/recipes", json={"name": "  Suppe  "}).json()
+    assert rec["name"] == "Suppe"
+    assert client.put(f"/api/recipes/{rec['id']}", json={"name": "   "}).status_code == 422
+
+    # Scan normalizes whitespace expiry_date to None and merges with None expiry_date
+    sc1 = client.post("/api/scan", json={"code": "999888777", "name": "Wasser", "expiry_date": "  "})
+    assert sc1.status_code == 200
+    assert sc1.json()["action"] == "created"
+    assert sc1.json()["item"]["expiry_date"] is None
+
+    sc2 = client.post("/api/scan", json={"code": "999888777", "name": "Wasser", "expiry_date": None})
+    assert sc2.status_code == 200
+    assert sc2.json()["action"] == "incremented"
+    assert sc2.json()["item"]["quantity"] == 2
+
+
+def test_openfoodfacts_transient_error_not_cached(client: TestClient):
+    import urllib.error
+
+    fake_off_payload = json.dumps(
+        {
+            "status": 1,
+            "product": {
+                "product_name_de": "Bio Apfelsaft",
+                "brands": "Alnatura",
+                "categories": "Getränke",
+                "quantity": "1L",
+            },
+        }
+    ).encode("utf-8")
+
+    class FakeResp:
+        status = 200
+
+        def read(self):
+            return fake_off_payload
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    # 1. Transient network error -> returns found=False, NOT cached
+    with patch(
+        "services.urllib.request.urlopen",
+        side_effect=urllib.error.URLError("temporary DNS failure"),
+    ) as mock_open:
+        res1 = client.get("/api/lookup/4001234567890")
+        assert res1.status_code == 200
+        assert res1.json()["found"] is False
+        assert mock_open.call_count == 1
+
+    # 2. Subsequent lookup hits upstream again because transient error wasn't cached
+    with patch("services.urllib.request.urlopen", return_value=FakeResp()) as mock_open:
+        res2 = client.get("/api/lookup/4001234567890")
+        assert res2.status_code == 200
+        assert res2.json()["found"] is True
+        assert res2.json()["name"] == "Alnatura Bio Apfelsaft"
+        assert mock_open.call_count == 1
+
+    # 3. Genuine 404 IS cached as found=0
+    with patch(
+        "services.urllib.request.urlopen",
+        side_effect=urllib.error.HTTPError(
+            url="https://world.openfoodfacts.org/api/v2/product/0000000000000.json",
+            code=404,
+            msg="Not Found",
+            hdrs=None,  # type: ignore[arg-type]
+            fp=None,
+        ),
+    ) as mock_open:
+        res3 = client.get("/api/lookup/0000000000000")
+        assert res3.status_code == 200
+        assert res3.json()["found"] is False
+        assert mock_open.call_count == 4  # world + de + beauty + products 404
+
+    with patch("services.urllib.request.urlopen") as mock_open:
+        res4 = client.get("/api/lookup/0000000000000")
+        assert res4.status_code == 200
+        assert res4.json()["found"] is False
+        assert mock_open.call_count == 0
+
+
+def test_openfoodfacts_brand_prefix_german_name_and_de_fallback(client: TestClient):
+    import urllib.error
+
+    class FakeResp:
+        status = 200
+
+        def __init__(self, payload: dict):
+            self._body = json.dumps(payload).encode("utf-8")
+
+        def read(self):
+            return self._body
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    # World OFF product with German generic name (no product_name) -> brand prefixed,
+    # categories_tags mapped to German category.
+    world_payload = {
+        "status": 1,
+        "product": {
+            "generic_name_de": "Schokolade mit Marzipan",
+            "brands": "Ritter Sport, Ritter",
+            "categories_tags": ["en:chocolates", "en:sweet-snacks"],
+            "quantity": "100g",
+            "image_front_url": "https://example.com/ritter.jpg",
+        },
+    }
+    with patch("services.urllib.request.urlopen", return_value=FakeResp(world_payload)):
+        res = client.get("/api/lookup/4001234567899")
+    assert res.status_code == 200
+    data = res.json()
+    assert data["found"] is True
+    assert data["name"] == "Ritter Sport Schokolade mit Marzipan"
+    assert data["brand"] == "Ritter Sport"
+    assert data["category"] == "Sonstiges"
+
+    # Brand already present in name (case-insensitive) -> no prefix
+    world_payload2 = {
+        "status": 1,
+        "product": {
+            "product_name_de": "Ritter Sport Marzipan",
+            "brands": "Ritter Sport",
+            "categories_tags": ["en:beverages"],
+        },
+    }
+    with patch("services.urllib.request.urlopen", return_value=FakeResp(world_payload2)):
+        res2 = client.get("/api/lookup/4001234567898")
+    assert res2.json()["name"] == "Ritter Sport Marzipan"
+    assert res2.json()["category"] == "Getränke"
+
+    # World 404 -> DE v0 fallback succeeds; brand "Nürnberger" is in name so no prefix
+    de_payload = {
+        "status": 1,
+        "product": {
+            "product_name_de": "Nürnberger Rostbratwurst",
+            "brands": "Nürnberger",
+            "categories_tags": ["en:meats"],
+        },
+    }
+    with patch(
+        "services.urllib.request.urlopen",
+        side_effect=[
+            urllib.error.HTTPError(
+                url="https://world.openfoodfacts.org/api/v2/product/4001234567897.json",
+                code=404, msg="Not Found", hdrs=None, fp=None,  # type: ignore[arg-type]
+            ),
+            FakeResp(de_payload),
+        ],
+    ) as mock_open:
+        res3 = client.get("/api/lookup/4001234567897")
+    assert res3.status_code == 200
+    assert res3.json()["found"] is True
+    assert res3.json()["name"] == "Nürnberger Rostbratwurst"
+    assert res3.json()["category"] == "Fleisch & Fisch"
+    assert mock_open.call_count == 2
+    assert "de.openfoodfacts.org/api/v0/product/4001234567897.json" in mock_open.call_args[0][0].full_url
+
+
+def test_rename_item_with_barcode_updates_products_cache(client: TestClient):
+    barcode = "4001234567895"
+    create = client.post(
+        "/api/items",
+        json={
+            "name": "Unbekanntes Produkt",
+            "barcode": barcode,
+            "brand": "Ritter Sport",
+            "category": "Sonstiges",
+            "unit": "100g",
+        },
+    )
+    assert create.status_code == 201
+    item_id = create.json()["id"]
+
+    # Simulate an unknown/not-found barcode lookup before renaming
+    with patch("services.urllib.request.urlopen", side_effect=urllib.error.HTTPError(
+        url="https://world.openfoodfacts.org/api/v2/product/" + barcode + ".json",
+        code=404, msg="Not Found", hdrs=None, fp=None,  # type: ignore[arg-type]
+    )):
+        pre = client.get(f"/api/lookup/{barcode}")
+    assert pre.json()["found"] is False
+
+    rename = client.put(f"/api/items/{item_id}", json={"name": "Ritter Sport Marzipan"})
+    assert rename.status_code == 200
+    assert rename.json()["name"] == "Ritter Sport Marzipan"
+
+    # Subsequent lookup returns the renamed name without hitting OFF
+    with patch("services.urllib.request.urlopen") as mock_open:
+        lookup = client.get(f"/api/lookup/{barcode}")
+    assert lookup.status_code == 200
+    assert lookup.json()["found"] is True
+    assert lookup.json()["name"] == "Ritter Sport Marzipan"
+    assert lookup.json()["brand"] == "Ritter Sport"
+    assert lookup.json()["category"] == "Sonstiges"
+    assert lookup.json()["unit"] == "100g"
+    assert mock_open.call_count == 0
+
+    # A second rename updates the cache again (upsert, not stale)
+    assert client.put(f"/api/items/{item_id}", json={"name": "Ritter Sport Nuss"}).status_code == 200
+    lookup2 = client.get(f"/api/lookup/{barcode}")
+    assert lookup2.json()["name"] == "Ritter Sport Nuss"
+
+
+CHEFKOCH_LD = {
+    "@context": "https://schema.org",
+    "@graph": [
+        {
+            "@type": "Organization",
+            "name": "Chefkoch",
+        },
+        {
+            "@type": "Recipe",
+            "name": "Spaghetti mit Tomatensoße",
+            "description": "Klassische Pasta",
+            "recipeYield": "4 Portionen",
+            "prepTime": "PT15M",
+            "cookTime": "PT1H15M",
+            "image": ["https://img.chefkoch-cdn.de/spaghetti.jpg"],
+            "keywords": "Pasta, Schnell, Italiano",
+            "recipeCategory": "Hauptgerichte",
+            "recipeIngredient": [
+                "250 g Spaghetti",
+                "1/2 TL Salz",
+                "2 EL Olivenöl",
+                "3 Eier",
+                "1,5 l Milch",
+            ],
+            "recipeInstructions": [
+                {"@type": "HowToStep", "text": "Nudeln kochen"},
+                {"@type": "HowToStep", "text": "Soße anrühren"},
+            ],
+        },
+    ],
+}
+
+CHEFKOCH_HTML = (
+    "<html><head>"
+    "<script type=\"application/ld+json\">" + json.dumps(CHEFKOCH_LD) + "</script>"
+    "</head><body>Chekoch</body></html>"
+)
+
+
+class FakeHtmlResp:
+    status = 200
+
+    def __init__(self, body: bytes):
+        self._body = body
+        self.headers = type("H", (), {"get_content_charset": lambda self: "utf-8"})()
+
+    def read(self):
+        return self._body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+
+def test_recipe_import_chefkoch_jsonld_preview_and_save(client: TestClient):
+    url = "https://www.chefkoch.de/rezepte/1234567890123456/Spaghetti.html"
+    with patch(
+        "services.urllib.request.urlopen",
+        return_value=FakeHtmlResp(CHEFKOCH_HTML.encode("utf-8")),
+    ) as mock_open:
+        resp = client.post("/api/recipes/import", json={"url": url, "save": False})
+        assert resp.status_code == 200
+        data = resp.json()
+        assert mock_open.call_count == 1
+        req = mock_open.call_args[0][0]
+        assert "Mozilla" in req.get_header("User-agent")
+        assert req.get_header("Accept-language") == "de-DE,de;q=0.9"
+
+    assert data["name"] == "Spaghetti mit Tomatensoße"
+    assert data["description"] == "Klassische Pasta"
+    assert data["source_url"] == url
+    assert data["servings"] == 4
+    assert data["prep_minutes"] == 15
+    assert data["cook_minutes"] == 75
+    assert data["image_url"] == "https://img.chefkoch-cdn.de/spaghetti.jpg"
+    assert data["tags"] == ["Pasta", "Schnell", "Italiano", "Hauptgerichte"]
+    assert data["steps"] == ["Nudeln kochen", "Soße anrühren"]
+    assert data["instructions"] == "Nudeln kochen\nSoße anrühren"
+    assert data["ingredients"] == [
+        {"name": "Spaghetti", "quantity": 250.0, "unit": "g"},
+        {"name": "Salz", "quantity": 0.5, "unit": "TL"},
+        {"name": "Olivenöl", "quantity": 2.0, "unit": "EL"},
+        {"name": "Eier", "quantity": 3.0, "unit": "Stk"},
+        {"name": "Milch", "quantity": 1.5, "unit": "l"},
+    ]
+    assert client.get("/api/recipes").json() == []
+
+    with patch(
+        "services.urllib.request.urlopen",
+        return_value=FakeHtmlResp(CHEFKOCH_HTML.encode("utf-8")),
+    ):
+        saved = client.post("/api/recipes/import", json={"url": url, "save": True})
+        assert saved.status_code == 200
+        sdata = saved.json()
+        assert sdata["id"] is not None
+        assert sdata["steps"] == ["Nudeln kochen", "Soße anrühren"]
+        assert sdata["cook_minutes"] == 75
+        assert len(sdata["ingredients"]) == 5
+    assert len(client.get("/api/recipes").json()) == 1
+
+
+def test_recipe_import_variants_and_errors(client: TestClient):
+    # Single object, @type list, HowToSection, image as object, P0DT0H30M duration
+    ld = {
+        "@type": ["Recipe", "Other"],
+        "name": "Auflauf",
+        "recipeYield": ["6 Portionen"],
+        "prepTime": "P0DT0H30M",
+        "cookTime": "PT25M",
+        "image": {"url": "https://example.com/auflauf.png"},
+        "recipeInstructions": [
+            {
+                "@type": "HowToSection",
+                "name": "Vorbereitung",
+                "itemListElement": [{"@type": "HowToStep", "text": "Alles schneiden"}],
+            }
+        ],
+        "recipeIngredient": ["500 g Kartoffeln"],
+    }
+    html = f'<script type="application/ld+json">{json.dumps(ld)}</script>'
+    with patch(
+        "services.urllib.request.urlopen",
+        return_value=FakeHtmlResp(html.encode("utf-8")),
+    ):
+        resp = client.post(
+            "/api/recipes/import",
+            json={"url": "https://example.com/auflauf", "save": False},
+        )
+    assert resp.status_code == 200
+    d = resp.json()
+    assert d["servings"] == 6
+    assert d["prep_minutes"] == 30
+    assert d["cook_minutes"] == 25
+    assert d["image_url"] == "https://example.com/auflauf.png"
+    assert d["steps"] == ["Alles schneiden"]
+
+    # Newline-separated string instructions
+    ld2 = {"@type": "Recipe", "name": "Suppe", "recipeInstructions": "Zwiebeln\nKochen"}
+    html2 = f'<script type="application/ld+json">{json.dumps(ld2)}</script>'
+    with patch(
+        "services.urllib.request.urlopen",
+        return_value=FakeHtmlResp(html2.encode("utf-8")),
+    ):
+        resp = client.post(
+            "/api/recipes/import",
+            json={"url": "https://example.com/suppe", "save": False},
+        )
+    assert resp.json()["steps"] == ["Zwiebeln", "Kochen"]
+
+    # Invalid URL -> 422
+    assert client.post("/api/recipes/import", json={"url": "not-a-url"}).status_code == 422
+
+    # No JSON-LD recipe metadata -> 422
+    with patch(
+        "services.urllib.request.urlopen",
+        return_value=FakeHtmlResp(b"<html><body>Nothing</body></html>"),
+    ):
+        err = client.post(
+            "/api/recipes/import",
+            json={"url": "https://example.com/empty", "save": False},
+        )
+    assert err.status_code == 422
+
+    # Network error -> 400
+    import urllib.error
+
+    with patch(
+        "services.urllib.request.urlopen",
+        side_effect=urllib.error.URLError("down"),
+    ):
+        err = client.post(
+            "/api/recipes/import",
+            json={"url": "https://example.com/down", "save": False},
+        )
+    assert err.status_code == 400
+
+
+def test_recipe_import_microdata_html_entities_and_compressed_response(client: TestClient):
+    url = "https://example.com/microdata-rezept"
+    microdata_html = (
+        "<html><head><title>Irgendwas</title></head><body>"
+        '<div itemscope itemtype="https://schema.org/Recipe">'
+        '<h1 itemprop="name">Bratäpfel &amp; Vanille&shy;creme</h1>'
+        '<img itemprop="image" content="https://example.com/apfel.jpg" />'
+        '<span itemprop="description">Süßes &quot;Dessert&quot; f&uuml;r alle</span>'
+        '<span itemprop="recipeYield">4 Portionen</span>'
+        '<span itemprop="prepTime">PT25M</span>'
+        '<span itemprop="cookTime">PT40M</span>'
+        '<div itemprop="keywords">Dessert, Obst</div>'
+        '<ul><li itemprop="recipeIngredient">4 &nbsp;Äpfel</li>'
+        '<li itemprop="recipeIngredient">2 EL Zucker</li></ul>'
+        '<ol><li itemprop="recipeInstructions">Äpfel entkernen &amp; füllen</li>'
+        '<li itemprop="recipeInstructions">Bei 180 °C backen</li></ol>'
+        "</div></body></html>"
+    )
+    fake = FakeHtmlResp(gzip.compress(microdata_html.encode("utf-8")))
+    fake.headers = type("H", (), {
+        "get_content_charset": lambda self: "utf-8",
+        "get": lambda self, k, default=None: "gzip" if k.lower() == "content-encoding" else default,
+    })()
+    with patch("services.urllib.request.urlopen", return_value=fake) as mock_open:
+        resp = client.post("/api/recipes/import", json={"url": url, "save": False})
+    assert resp.status_code == 200
+    req = mock_open.call_args[0][0]
+    assert "gzip" in req.get_header("Accept-encoding")
+    d = resp.json()
+    assert d["name"] == "Bratäpfel & Vanille­creme"
+    assert d["description"] == 'Süßes "Dessert" für alle'
+    assert d["servings"] == 4
+    assert d["prep_minutes"] == 25
+    assert d["cook_minutes"] == 40
+    assert d["image_url"] == "https://example.com/apfel.jpg"
+    assert d["tags"] == ["Dessert", "Obst"]
+    assert d["ingredients"] == [
+        {"name": "Äpfel", "quantity": 4.0, "unit": "Stk"},
+        {"name": "Zucker", "quantity": 2.0, "unit": "EL"},
+    ]
+    assert d["steps"] == ["Äpfel entkernen & füllen", "Bei 180 °C backen"]
+
+    # Deflate-encoded response with HTML entity escaping in JSON-LD
+    ld = {
+        "@type": "Recipe",
+        "name": "Kürbis &amp; Ingwer Suppe",
+        "description": "Cremig &amp; lecker",
+        "recipeYield": 4,
+        "recipeIngredient": ["500 g Kürbis", "1 TL Ingwer"],
+        "recipeInstructions": [{"@type": "HowToStep", "text": "Alles pürieren &amp; servieren"}],
+        "keywords": "Herbst, Suppe",
+    }
+    ld_html = "<script type=\"application/ld+json\">" + json.dumps(ld) + "</script>"
+    deflate_resp = FakeHtmlResp(zlib.compress(ld_html.encode("utf-8")))
+    deflate_resp.headers = type("H", (), {
+        "get_content_charset": lambda self: None,
+        "get": lambda self, k, default=None: "deflate" if k.lower() == "content-encoding" else default,
+    })()
+    with patch("services.urllib.request.urlopen", return_value=deflate_resp):
+        resp2 = client.post(
+            "/api/recipes/import",
+            json={"url": "https://example.com/suppe", "save": False},
+        )
+    assert resp2.status_code == 200
+    d2 = resp2.json()
+    assert d2["name"] == "Kürbis & Ingwer Suppe"
+    assert d2["description"] == "Cremig & lecker"
+    assert d2["servings"] == 4
+    assert d2["steps"] == ["Alles pürieren & servieren"]
+    assert d2["ingredients"] == [
+        {"name": "Kürbis", "quantity": 500.0, "unit": "g"},
+        {"name": "Ingwer", "quantity": 1.0, "unit": "TL"},
+    ]
+    assert d2["tags"] == ["Herbst", "Suppe"]
+
+
+def test_recipe_import_opengraph_heuristic_fallback(client: TestClient):
+    html = (
+        "<html><head>"
+        '<meta property="og:title" content="Pfannkuchen | Meine Küche" />'
+        '<meta property="og:description" content="Fluffig &amp; schnell" />'
+        '<meta property="og:image" content="https://example.com/pfannkuchen.jpg" />'
+        "</head><body>"
+        "<h2>Zutaten</h2><ul><li>200 g Mehl</li><li>2 Eier</li></ul>"
+        "<h2>Zubereitung</h2><ol><li>Alles verrühren</li><li>In der Pfanne backen</li></ol>"
+        "</body></html>"
+    )
+    with patch("services.urllib.request.urlopen", return_value=FakeHtmlResp(html.encode("utf-8"))):
+        resp = client.post(
+            "/api/recipes/import",
+            json={"url": "https://example.com/pfannkuchen", "save": False},
+        )
+    assert resp.status_code == 200
+    d = resp.json()
+    assert d["name"] == "Pfannkuchen"
+    assert d["description"] == "Fluffig & schnell"
+    assert d["image_url"] == "https://example.com/pfannkuchen.jpg"
+    assert d["ingredients"] == [
+        {"name": "Mehl", "quantity": 200.0, "unit": "g"},
+        {"name": "Eier", "quantity": 2.0, "unit": "Stk"},
+    ]
+    assert d["steps"] == ["Alles verrühren", "In der Pfanne backen"]
+
+
+def test_recipe_parse_text(client: TestClient):
+    raw = (
+        "Apfelkuchen\n"
+        "für 4 Portionen\n"
+        "25 Min.\n"
+        "\n"
+        "Zutaten:\n"
+        "- 250 g Mehl\n"
+        "- 3 Äpfel\n"
+        "- 1/2 TL Zimt\n"
+        "\n"
+        "Zubereitung:\n"
+        "1. Teig anrühren\n"
+        "2. Äpfel darauf verteilen\n"
+        "3. Bei 180 °C backen\n"
+    )
+    resp = client.post("/api/recipes/parse-text", json={"raw_text": raw})
+    assert resp.status_code == 200
+    d = resp.json()
+    assert d["name"] == "Apfelkuchen"
+    assert d["servings"] == 4
+    assert d["prep_minutes"] == 25
+    assert d["ingredients"] == [
+        {"name": "Mehl", "quantity": 250.0, "unit": "g"},
+        {"name": "Äpfel", "quantity": 3.0, "unit": "Stk"},
+        {"name": "Zimt", "quantity": 0.5, "unit": "TL"},
+    ]
+    assert d["steps"] == [
+        "Teig anrühren",
+        "Äpfel darauf verteilen",
+        "Bei 180 °C backen",
+    ]
+    assert d["instructions"] == "Teig anrühren\nÄpfel darauf verteilen\nBei 180 °C backen"
+
+    # English / OCR variant with quantity bullets and numbered steps but no headers
+    raw2 = (
+        "Pasta Salad\n"
+        "2 Pers. - 30 Minuten\n"
+        "500 g Pasta\n"
+        "* 2 Tomaten\n"
+        "1. Pasta kochen\n"
+        "2. Alles mischen\n"
+    )
+    resp2 = client.post("/api/recipes/parse-text", json={"raw_text": raw2})
+    assert resp2.status_code == 200
+    d2 = resp2.json()
+    assert d2["name"] == "Pasta Salad"
+    assert d2["servings"] == 2
+    assert d2["prep_minutes"] == 30
+    assert len(d2["ingredients"]) == 2
+    assert d2["steps"] == ["Pasta kochen", "Alles mischen"]
+
+    assert client.post("/api/recipes/parse-text", json={"raw_text": "   "}).status_code == 422
+
+
+def test_meal_plan_crud_ordering_and_to_shopping(client: TestClient):
+    rec = client.post(
+        "/api/recipes",
+        json={
+            "name": "Nudeln",
+            "servings": 2,
+            "ingredients": [
+                {"name": "Spaghetti", "quantity": 200, "unit": "g"},
+                {"name": "Tomaten", "quantity": 2, "unit": "Stk"},
+            ],
+        },
+    ).json()
+    rid = rec["id"]
+
+    # Create entries out of order
+    e_dinner = client.post(
+        "/api/meal-plan",
+        json={"plan_date": "2026-12-30", "meal_type": "dinner", "recipe_id": rid, "servings": 4},
+    )
+    assert e_dinner.status_code == 201
+    e_breakfast = client.post(
+        "/api/meal-plan",
+        json={"plan_date": "2026-12-30", "meal_type": "breakfast", "custom_title": "Müsli"},
+    )
+    assert e_breakfast.status_code == 201
+    e_lunch = client.post(
+        "/api/meal-plan",
+        json={"plan_date": "2026-12-29", "meal_type": "lunch", "custom_title": "Salat"},
+    )
+    assert e_lunch.status_code == 201
+
+    entries = client.get("/api/meal-plan?start=2026-12-29&end=2026-12-30").json()
+    assert [(e["plan_date"], e["meal_type"]) for e in entries] == [
+        ("2026-12-29", "lunch"),
+        ("2026-12-30", "breakfast"),
+        ("2026-12-30", "dinner"),
+    ]
+    dinner = entries[2]
+    assert dinner["recipe_name"] == "Nudeln"
+    assert dinner["recipe_prep_minutes"] == 20
+    assert dinner["recipe_servings"] == 2
+    assert dinner["recipe_image_url"] is None
+    assert entries[0]["recipe_name"] is None
+
+    # Update entry
+    up = client.put(
+        f"/api/meal-plan/{e_lunch.json()['id']}",
+        json={"meal_type": "snack", "notes": "mit Joghurt", "servings": 3},
+    )
+    assert up.status_code == 200
+    assert up.json()["meal_type"] == "snack"
+    assert up.json()["notes"] == "mit Joghurt"
+    assert up.json()["servings"] == 3
+
+    # Invalid meal_type / date rejected
+    assert (
+        client.post(
+            "/api/meal-plan", json={"plan_date": "2026-12-30", "meal_type": "brunch"}
+        ).status_code
+        == 422
+    )
+    assert (
+        client.post(
+            "/api/meal-plan", json={"plan_date": "bad", "meal_type": "lunch"}
+        ).status_code
+        == 422
+    )
+
+    # Stock Tomaten so only Spaghetti is missing; 4 servings on 2-serving recipe -> 400 g
+    client.post("/api/items", json={"name": "Tomaten", "quantity": 5})
+    to_shop = client.post(
+        "/api/meal-plan/to-shopping",
+        json={"start": "2026-12-30", "end": "2026-12-30"},
+    )
+    assert to_shop.status_code == 200
+    assert to_shop.json()["added"] == 1
+    assert to_shop.json()["items"][0]["name"] == "Spaghetti"
+    assert to_shop.json()["items"][0]["quantity"] == 400
+
+    # Delete entry
+    assert client.delete(f"/api/meal-plan/{e_breakfast.json()['id']}").status_code == 200
+    assert client.delete(f"/api/meal-plan/{e_breakfast.json()['id']}").status_code == 404
+    assert len(client.get("/api/meal-plan").json()) == 2
+
+
+def test_schema_migration_existing_database(tmp_path, monkeypatch):
+    import sqlite3
+
+    from db import init_db
+
+    db_file = tmp_path / "legacy.db"
+    conn = sqlite3.connect(str(db_file))
+    conn.executescript(
+        """
+        CREATE TABLE recipes (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            description TEXT,
+            servings INTEGER NOT NULL DEFAULT 2,
+            prep_minutes INTEGER NOT NULL DEFAULT 20,
+            instructions TEXT,
+            created_at TEXT NOT NULL
+        );
+        INSERT INTO recipes (name, created_at) VALUES ('Alt', '2026-01-01');
+        """
+    )
+    conn.commit()
+    conn.close()
+
+    init_db(str(db_file))
+    with sqlite3.connect(str(db_file)) as c:
+        c.row_factory = sqlite3.Row
+        cols = {r["name"] for r in c.execute("PRAGMA table_info(recipes)").fetchall()}
+        assert {"cook_minutes", "image_url", "source_url", "steps_json"}.issubset(cols)
+        row = c.execute("SELECT * FROM recipes WHERE name = 'Alt'").fetchone()
+        assert row["cook_minutes"] == 0
+        assert row["steps_json"] == "[]"
+        assert c.execute("SELECT name FROM sqlite_master WHERE name = 'meal_plans'").fetchone()
+
+
+def test_household_location_accepted(client: TestClient):
+    created = client.post(
+        "/api/items",
+        json={"name": "Shampoo", "location": "household", "quantity": 2},
+    )
+    assert created.status_code == 201
+    assert created.json()["location"] == "household"
+    item_id = created.json()["id"]
+
+    household_items = client.get("/api/items?location=household").json()
+    assert [it["name"] for it in household_items] == ["Shampoo"]
+
+    upd = client.put(f"/api/items/{item_id}", json={"location": "household", "quantity": 3})
+    assert upd.status_code == 200
+    assert upd.json()["location"] == "household"
+    assert upd.json()["quantity"] == 3
+
+    scan = client.post(
+        "/api/scan",
+        json={"code": "4009990001111", "name": "Toilettenpapier", "location": "household"},
+    )
+    assert scan.status_code == 200
+    assert scan.json()["item"]["location"] == "household"
+
+    assert client.post("/api/items", json={"name": "X", "location": "cellar"}).status_code == 422
+    assert client.post("/api/scan", json={"code": "1", "location": "cellar"}).status_code == 422
+
+
+def test_openbeauty_and_openproducts_fallback(client: TestClient):
+    class FakeResp:
+        status = 200
+
+        def __init__(self, payload: dict):
+            self._body = json.dumps(payload).encode("utf-8")
+
+        def read(self):
+            return self._body
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    def not_found(url):
+        return urllib.error.HTTPError(
+            url=url, code=404, msg="Not Found", hdrs=None, fp=None  # type: ignore[arg-type]
+        )
+
+    # Shampoo: world + de OFF 404 -> Open Beauty Facts succeeds
+    beauty_payload = {
+        "status": 1,
+        "product": {
+            "product_name_de": "Shampoo Feuchtigkeit",
+            "brands": "Nivea",
+            "quantity": "250ml",
+        },
+    }
+    with patch(
+        "services.urllib.request.urlopen",
+        side_effect=lambda req, **kw: (
+            not_found(req.full_url)
+            if "openfoodfacts.org" in req.full_url
+            else FakeResp(beauty_payload)
+        ),
+    ) as mock_open:
+        res = client.get("/api/lookup/4001234567801")
+    assert res.status_code == 200
+    data = res.json()
+    assert data["found"] is True
+    assert data["name"] == "Nivea Shampoo Feuchtigkeit"
+    assert data["category"] == "Drogerie & Bad"
+    assert data["unit"] == "250ml"
+    assert mock_open.call_count == 3
+    urls = [c[0][0].full_url for c in mock_open.call_args_list]
+    assert "world.openfoodfacts.org/api/v2/product/4001234567801.json" in urls[0]
+    assert "de.openfoodfacts.org/api/v0/product/4001234567801.json" in urls[1]
+    assert "world.openbeautyfacts.org/api/v2/product/4001234567801.json" in urls[2]
+
+    # Toilettenpapier: world + de OFF + Beauty Facts 404 -> Open Products Facts succeeds
+    products_payload = {
+        "status": 1,
+        "product": {
+            "product_name_de": "Toilettenpapier 3-lagig",
+            "brands": "Zewa",
+            "quantity": "8 Rollen",
+        },
+    }
+    with patch(
+        "services.urllib.request.urlopen",
+        side_effect=lambda req, **kw: (
+            not_found(req.full_url)
+            if "openproductsfacts.org" not in req.full_url
+            else FakeResp(products_payload)
+        ),
+    ) as mock_open:
+        res2 = client.get("/api/lookup/4001234567802")
+    assert res2.status_code == 200
+    data2 = res2.json()
+    assert data2["found"] is True
+    assert data2["name"] == "Zewa Toilettenpapier 3-lagig"
+    assert data2["category"] == "Haushalt"
+    assert mock_open.call_count == 4
+    urls2 = [c[0][0].full_url for c in mock_open.call_args_list]
+    assert "world.openbeautyfacts.org/api/v2/product/4001234567802.json" in urls2[2]
+    assert "world.openproductsfacts.org/api/v2/product/4001234567802.json" in urls2[3]
+
+    # Household default location is applied by the fallback helper
+    from services import _fetch_openfoodfacts_sync
+
+    with patch(
+        "services.urllib.request.urlopen",
+        side_effect=lambda req, **kw: (
+            not_found(req.full_url)
+            if "openbeautyfacts.org" not in req.full_url
+            else FakeResp(beauty_payload)
+        ),
+    ):
+        raw = _fetch_openfoodfacts_sync("4001234567803")
+    assert raw["found"] is True
+    assert raw["category"] == "Drogerie & Bad"
+    assert raw["location"] == "household"
+
+
+def test_household_receipt_categorization(client: TestClient):
+    raw_bon = """
+    DM Drogerie
+    SHAMPOO 250ML             2,45 B
+    ZAHNPASTA MINT            1,79 B
+    DUSCHGEL ZITRONE          1,49 B
+    TOILETTENPAPIER 8 RLL     4,95 B
+    WASCHMITTEL FLUESSIG      5,49 B
+    SPÜLMITTEL ZITRONE        1,29 B
+    MÜLLBEUTEL 30L            1,99 B
+    SUMME EUR                18,45
+    """
+    resp = client.post("/api/receipts/parse", json={"raw_text": raw_bon})
+    assert resp.status_code == 200
+    cats = {it["name"]: it["category"] for it in resp.json()["items"]}
+    assert cats["SHAMPOO 250ML"] == "Drogerie & Bad"
+    assert cats["ZAHNPASTA MINT"] == "Drogerie & Bad"
+    assert cats["DUSCHGEL ZITRONE"] == "Drogerie & Bad"
+    assert cats["TOILETTENPAPIER 8 RLL"] == "Haushalt"
+    assert cats["WASCHMITTEL FLUESSIG"] == "Haushalt"
+    assert cats["SPÜLMITTEL ZITRONE"] == "Haushalt"
+    assert cats["MÜLLBEUTEL 30L"] == "Haushalt"
+
+    saved = client.post(
+        "/api/receipts",
+        json={
+            "store": "DM",
+            "items": resp.json()["items"],
+            "add_to_inventory": True,
+            "location": "household",
+        },
+    )
+    assert saved.status_code == 201
+    inv = client.get("/api/items?location=household").json()
+    assert len(inv) == 7
+
+
+def test_app_self_update_endpoints(client: TestClient, tmp_path, monkeypatch):
+    import config
+
+    app_dir = tmp_path / "app"
+    monkeypatch.setenv("FRIDGETRACK_APP_DIR", str(app_dir))
+    assert config.get_app_dir() == app_dir
+
+    # Default latest.json fallback when no app dir / files exist
+    latest = client.get("/api/app/latest")
+    assert latest.status_code == 200
+    assert latest.json() == {
+        "version_code": 2,
+        "version_name": "2.1.0",
+        "apk_url": "/api/app/latest.apk",
+        "changelog": "",
+    }
+
+    # APK missing -> 404 JSON
+    missing = client.get("/api/app/latest.apk")
+    assert missing.status_code == 404
+    assert missing.json() == {"detail": "APK not uploaded yet"}
+
+    # Create custom metadata and APK -> both served
+    app_dir.mkdir()
+    meta = {
+        "version_code": 7,
+        "version_name": "3.0.0",
+        "apk_url": "/api/app/latest.apk",
+        "changelog": "Neue Funktionen",
+    }
+    (app_dir / "latest.json").write_text(json.dumps(meta), encoding="utf-8")
+    (app_dir / "FridgeTrack.apk").write_bytes(b"fake-apk-bytes")
+
+    latest2 = client.get("/api/app/latest")
+    assert latest2.status_code == 200
+    assert latest2.json() == meta
+
+    apk = client.get("/api/app/latest.apk")
+    assert apk.status_code == 200
+    assert apk.content == b"fake-apk-bytes"
+    assert apk.headers["content-type"] == "application/vnd.android.package-archive"
+    assert "FridgeTrack.apk" in apk.headers["content-disposition"]
+
+    # Corrupt latest.json must fall back to default metadata, not 500
+    (app_dir / "latest.json").write_text("{not-valid-json", encoding="utf-8")
+    latest3 = client.get("/api/app/latest")
+    assert latest3.status_code == 200
+    assert latest3.json() == {
+        "version_code": 2,
+        "version_name": "2.1.0",
+        "apk_url": "/api/app/latest.apk",
+        "changelog": "",
+    }
+
+
+def test_add_to_shopping_list_separates_incompatible_units_and_backfills_barcode(client: TestClient):
+    import services
+
+    from db import db_session
+
+    with db_session() as conn:
+        client.post("/api/shopping", json={"name": "Mehl", "quantity": 200, "unit": "g"})
+        client.post("/api/shopping", json={"name": "Mehl", "quantity": 2, "unit": "Stk"})
+        # Same name/unit with whitespace and case differences should merge
+        merged = services.add_to_shopping_list(
+            conn, name="  mehl ", quantity=300, unit=" G ", barcode="4001234567890"
+        )
+        assert merged["quantity"] == 500
+        assert merged["unit"] == "g"
+        assert merged["barcode"] == "4001234567890"
+
+    rows = client.get("/api/shopping").json()
+    assert sorted((r["unit"], r["quantity"]) for r in rows) == [
+        ("Stk", 2),
+        ("g", 500),
+    ]
+
+
+def test_meal_plan_to_shopping_aggregates_across_entries(client: TestClient):
+    r1 = client.post(
+        "/api/recipes",
+        json={
+            "name": "Pasta",
+            "servings": 2,
+            "ingredients": [
+                {"name": "Spaghetti", "quantity": 200, "unit": "g"},
+                {"name": "Salz", "quantity": 0.4, "unit": "TL"},
+            ],
+        },
+    ).json()
+    r2 = client.post(
+        "/api/recipes",
+        json={
+            "name": "Auflauf",
+            "servings": 2,
+            "ingredients": [
+                {"name": "Spaghetti", "quantity": 150, "unit": "g"},
+                {"name": "Spaghetti", "quantity": 1, "unit": "Stk"},
+            ],
+        },
+    ).json()
+    client.post(
+        "/api/meal-plan",
+        json={"plan_date": "2026-12-30", "meal_type": "lunch", "recipe_id": r1["id"], "servings": 2},
+    )
+    client.post(
+        "/api/meal-plan",
+        json={"plan_date": "2026-12-30", "meal_type": "dinner", "recipe_id": r2["id"], "servings": 2},
+    )
+    res = client.post(
+        "/api/meal-plan/to-shopping",
+        json={"start": "2026-12-30", "end": "2026-12-30"},
+    )
+    assert res.status_code == 200
+    data = res.json()
+    assert data["added"] == 3
+    by_key = {(i["name"], i["unit"]): i["quantity"] for i in data["items"]}
+    # 200 g + 150 g = 350 g -> 350 (not 200 and 150 separately)
+    assert by_key[("Spaghetti", "g")] == 350
+    assert by_key[("Spaghetti", "Stk")] == 1
+    assert by_key[("Salz", "TL")] == 1
+    assert len(client.get("/api/shopping").json()) == 3
+
+
+def test_cook_recipe_does_not_over_decrement_shared_inventory_row(client: TestClient):
+    rec = client.post(
+        "/api/recipes",
+        json={
+            "name": "Zwiebel-Pfanne",
+            "servings": 2,
+            "ingredients": [
+                {"name": "Zwiebel", "quantity": 1, "unit": "Stk"},
+                {"name": "Zwiebeln frisch", "quantity": 1, "unit": "Stk"},
+            ],
+        },
+    ).json()
+    item = client.post("/api/items", json={"name": "Zwiebeln", "quantity": 1}).json()
+    res = client.post(f"/api/recipes/{rec['id']}/cook", json={"servings": 2})
+    assert res.status_code == 200
+    assert res.json()["decremented_items"] == ["Zwiebeln"]
+    # Item should be deleted once, no negative quantity / double decrement
+    assert client.get("/api/items").json() == []
+
+
+def test_extract_microdata_ignores_nav_breadcrumb_name(client: TestClient):
+    import services
+
+    html_doc = """
+    <html><body>
+      <nav itemscope itemtype="https://schema.org/BreadcrumbList">
+        <span itemprop="itemListElement"><span itemprop="name">Startseite</span></span>
+      </nav>
+      <div itemscope itemtype="https://schema.org/Recipe">
+        <h1 itemprop="name">Echter Kuchen</h1>
+        <span itemprop="recipeYield">4 Portionen</span>
+        <ul><li itemprop="recipeIngredient">200 g Mehl</li></ul>
+      </div>
+    </body></html>
+    """
+    result = services._extract_microdata(html_doc, "https://example.test/kuchen")
+    assert result is not None
+    assert result["name"] == "Echter Kuchen"
+    assert result["servings"] == 4
+    assert result["ingredients"][0]["name"] == "Mehl"
+
+
+def test_lookup_barcode_url_encodes_and_expires_negative_cache(client: TestClient):
+    import services
+
+    class FakeResp:
+        status = 200
+
+        def read(self):
+            return json.dumps({"status": 0}).encode("utf-8")
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    weird_code = "400+123 456"
+    with patch("services.urllib.request.urlopen", return_value=FakeResp()) as mock_open:
+        res = client.get(f"/api/lookup/{urllib.parse.quote(weird_code, safe='')}")
+        assert res.status_code == 200
+        assert res.json()["found"] is False
+        urls = [call.args[0].full_url for call in mock_open.call_args_list]
+        assert urls
+        assert "400%2B123%20456" in urls[0]
+
+    # Age the negative cache past its 24h TTL and confirm re-check happens
+    from db import db_session
+
+    with db_session() as conn:
+        conn.execute(
+            "UPDATE products SET updated_at = ? WHERE barcode = ?",
+            ("2000-01-01T00:00:00+00:00", weird_code),
+        )
+    with patch("services.urllib.request.urlopen", return_value=FakeResp()) as mock_open:
+        res2 = client.get(f"/api/lookup/{urllib.parse.quote(weird_code, safe='')}")
+        assert res2.status_code == 200
+        assert mock_open.call_count == 4
+
+
+def test_import_async_web_job_and_status_endpoints(client: TestClient):
+    fake_html = """
+    <html><head><script type="application/ld+json">
+    {"@context": "https://schema.org", "@type": "Recipe", "name": "Async Pfannkuchen",
+     "recipeYield": "2 Portionen", "recipeIngredient": ["200 g Mehl", "2 Eier"],
+     "recipeInstructions": ["Alles verrühren", "In der Pfanne backen"]}
+    </script></head><body></body></html>
+    """
+
+    with patch("services.urllib.request.urlopen", return_value=FakeHtmlResp(fake_html.encode("utf-8"))):
+        resp = client.post(
+            "/api/recipes/import-async",
+            json={"url": "https://example.test/pfannkuchen"},
+        )
+    assert resp.status_code == 202
+    job = resp.json()
+    assert job["status"] == "pending"
+    assert job["url"] == "https://example.test/pfannkuchen"
+    job_id = job["job_id"]
+
+    detail = client.get(f"/api/recipes/import-jobs/{job_id}")
+    assert detail.status_code == 200
+    data = detail.json()
+    assert data["status"] == "done"
+    assert data["source_type"] == "web"
+    assert data["recipe_name"] == "Async Pfannkuchen"
+    assert data["recipe_id"] is not None
+    assert data["error"] is None
+    assert client.get(f"/api/recipes/{data['recipe_id']}").json()["name"] == "Async Pfannkuchen"
+
+    jobs = client.get("/api/recipes/import-jobs").json()
+    assert len(jobs) == 1
+    assert jobs[0]["id"] == job_id
+    assert client.get("/api/recipes/import-jobs/99999").status_code == 404
+
+
+def test_import_async_instagram_reel_mocked_caption(client: TestClient):
+    import services
+
+    caption = (
+        "🔥 15-Minuten Pasta\n"
+        "Für 2 Portionen · 15 Min\n"
+        "Zutaten:\n"
+        "200 g Spaghetti\n"
+        "2 Tomaten\n"
+        "Zubereitung:\n"
+        "1. Nudeln kochen\n"
+        "2. Tomaten würfeln und vermengen\n"
+        "#pasta #schnell #rezept\n"
+        "Follow für mehr!"
+    )
+    meta = {
+        "description": caption,
+        "title": "15-Minuten Pasta",
+        "thumbnail": "https://example.test/pasta.jpg",
+        "uploader": "cooker",
+    }
+
+    with (
+        patch("services.shutil.which", return_value=None),
+        patch("services._embed_instagram_metadata", return_value=meta) as mock_embed,
+    ):
+        resp = client.post(
+            "/api/recipes/import-async",
+            json={"url": "https://www.instagram.com/reel/ABC123xyz/"},
+        )
+    assert resp.status_code == 202
+    job_id = resp.json()["job_id"]
+    assert mock_embed.call_count == 1
+
+    job = client.get(f"/api/recipes/import-jobs/{job_id}").json()
+    assert job["status"] == "done"
+    assert job["source_type"] == "instagram"
+    assert job["recipe_name"] == "15-Minuten Pasta"
+    recipe = client.get(f"/api/recipes/{job['recipe_id']}").json()
+    assert recipe["source_url"] == "https://www.instagram.com/reel/ABC123xyz/"
+    assert recipe["image_url"] == "https://example.test/pasta.jpg"
+    assert recipe["servings"] == 2
+    assert recipe["prep_minutes"] == 15
+    assert {i["name"] for i in recipe["ingredients"]} == {"Spaghetti", "Tomaten"}
+    assert len(recipe["steps"]) == 2
+    assert "#pasta" not in json.dumps(recipe)
+
+
+def test_import_async_instagram_ytdlp_strategy(client: TestClient):
+    import services
+
+    caption = (
+        "Schneller Salat\n"
+        "Zutaten:\n"
+        "1 Gurke\n"
+        "2 Tomaten\n"
+        "Zubereitung:\n"
+        "1. Schneiden\n"
+        "2. Mischen\n"
+    )
+
+    with (
+        patch("services.shutil.which", return_value="/usr/bin/yt-dlp"),
+        patch(
+            "services.subprocess.run",
+            return_value=type(
+                "Proc",
+                (),
+                {
+                    "returncode": 0,
+                    "stdout": json.dumps(
+                        {
+                            "description": caption,
+                            "title": "Schneller Salat",
+                            "thumbnail": "https://example.test/salat.jpg",
+                            "uploader": "chef",
+                        }
+                    ),
+                },
+            )(),
+        ) as mock_run,
+        patch("services._embed_instagram_metadata") as mock_embed,
+    ):
+        result = services.import_instagram_recipe("https://www.instagram.com/reels/XYZ789/")
+    assert mock_run.call_count == 1
+    assert mock_embed.call_count == 0
+    assert result["name"] == "Schneller Salat"
+    assert result["image_url"] == "https://example.test/salat.jpg"
+    assert len(result["ingredients"]) == 2
+
+
+def test_instagram_embed_captioned_fallback():
+    import services
+
+    page = (
+        '<html><head><meta property="og:image" content="https://example.test/cake.jpg">'
+        '</head><body><div class="Caption">Schokoladenkuchen\n'
+        'Zutaten:\n200 g Mehl\n3 Eier\n'
+        'Zubereitung:\n1. Alles mischen\n2. Backen #kuchen\n'
+        '</div></body></html>'
+    )
+
+    class FakeResp:
+        headers = type("H", (), {"get": lambda s, k, d=None: d, "get_content_charset": lambda s: "utf-8"})()
+
+        def read(self):
+            return page.encode("utf-8")
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    with (
+        patch("services.shutil.which", return_value=None),
+        patch("services.urllib.request.urlopen", return_value=FakeResp()) as mock_open,
+    ):
+        result = services.import_instagram_recipe("https://www.instagram.com/p/ABC_123/")
+    assert "/p/ABC_123/embed/captioned/" in mock_open.call_args[0][0].full_url
+    assert result["name"] == "Schokoladenkuchen"
+    assert result["image_url"] == "https://example.test/cake.jpg"
+    assert {i["name"] for i in result["ingredients"]} == {"Mehl", "Eier"}
+    assert len(result["steps"]) == 2
+
+
+
+def test_recipes_expiring_ingredients_and_sort(client: TestClient):
+    today = date.today()
+    expired = (today - timedelta(days=1)).isoformat()
+    soon = (today + timedelta(days=3)).isoformat()
+    fresh = (today + timedelta(days=10)).isoformat()
+
+    omelett = _create_omelett(client)
+    pasta = client.post(
+        "/api/recipes",
+        json={
+            "name": "Pasta mit Tomatensoße",
+            "ingredients": [
+                {"name": "Nudeln", "quantity": 200, "unit": "g"},
+                {"name": "Tomaten", "quantity": 2, "unit": "Stk"},
+            ],
+        },
+    ).json()
+    salad = client.post(
+        "/api/recipes",
+        json={
+            "name": "Nur Nudeln",
+            "ingredients": [{"name": "Nudeln", "quantity": 100, "unit": "g"}],
+        },
+    ).json()
+
+    # Expiring / expired in-stock batches
+    client.post("/api/items", json={"name": "Bio-Eier", "expiry_date": soon, "quantity": 4})
+    client.post("/api/items", json={"name": "Vollmilch", "expiry_date": expired, "quantity": 1})
+    client.post("/api/items", json={"name": "Tomaten", "expiry_date": soon, "quantity": 2})
+    # Fresh stock does NOT count as expiring
+    client.post("/api/items", json={"name": "Nudeln", "expiry_date": fresh, "quantity": 5})
+    # Zero quantity expiring item does NOT count (not in stock)
+    client.post("/api/items", json={"name": "Gouda Käse", "expiry_date": expired, "quantity": 0})
+
+    by_id = {r["id"]: r for r in client.get("/api/recipes").json()}
+
+    assert by_id[omelett["id"]]["expiring_match_count"] == 3
+    assert set(by_id[omelett["id"]]["expiring_ingredients"]) == {"Eier", "Milch", "Tomaten"}
+    assert by_id[omelett["id"]]["match_percent"] == 60  # Eier, Milch, Tomaten in stock
+
+    assert by_id[pasta["id"]]["expiring_match_count"] == 1
+    assert by_id[pasta["id"]]["expiring_ingredients"] == ["Tomaten"]
+    assert by_id[pasta["id"]]["match_percent"] == 100
+
+    assert by_id[salad["id"]]["expiring_match_count"] == 0
+    assert by_id[salad["id"]]["expiring_ingredients"] == []
+
+    sorted_recipes = client.get("/api/recipes?sort=expiring").json()
+    assert [r["id"] for r in sorted_recipes] == [
+        omelett["id"],
+        pasta["id"],
+        salad["id"],
+    ]
+    assert [r["expiring_match_count"] for r in sorted_recipes] == [3, 1, 0]
+
+    # Same expiring_match_count is broken by match_percent DESC
+    lower_match = client.post(
+        "/api/recipes",
+        json={
+            "name": "Tomaten mit Pfeffer",
+            "ingredients": [
+                {"name": "Tomaten", "quantity": 2, "unit": "Stk"},
+                {"name": "Pfeffer", "quantity": 1, "unit": "g"},
+            ],
+        },
+    ).json()
+    ordered = client.get("/api/recipes?sort=expiring").json()
+    ids = [r["id"] for r in ordered]
+    assert ids.index(pasta["id"]) < ids.index(lower_match["id"])
+    assert ordered[ids.index(pasta["id"])]["match_percent"] == 100
+    assert ordered[ids.index(lower_match["id"])]["match_percent"] == 50
+    assert ordered[ids.index(lower_match["id"])]["expiring_match_count"] == 1
+
+
+def test_favorites_and_min_quantity_auto_restock(client: TestClient):
+    milk = client.post(
+        "/api/items",
+        json={
+            "name": "Vollmilch",
+            "barcode": "4001234567890",
+            "quantity": 3,
+            "unit": "Stk",
+            "is_favorite": True,
+            "min_quantity": 2,
+        },
+    )
+    assert milk.status_code == 201
+    milk_data = milk.json()
+    assert milk_data["is_favorite"] is True
+    assert milk_data["min_quantity"] == 2
+
+    butter = client.post("/api/items", json={"name": "Butter", "quantity": 1}).json()
+    assert butter["is_favorite"] is False
+    assert butter["min_quantity"] == 0
+
+    all_items = client.get("/api/items").json()
+    assert all("is_favorite" in it and "min_quantity" in it for it in all_items)
+    favs = client.get("/api/items?favorites_only=true").json()
+    assert [it["name"] for it in favs] == ["Vollmilch"]
+    assert client.get("/api/items?favorites_only=false").json() == all_items
+
+    # Validation: min_quantity must be >= 0
+    bad = client.post("/api/items", json={"name": "Zucker", "min_quantity": -1})
+    assert bad.status_code == 422
+
+    # adjust_item: 3 -> 2 is still at min_quantity, no restock
+    adj = client.post(f"/api/items/{milk_data['id']}/adjust", json={"delta": -1})
+    assert adj.status_code == 200
+    assert adj.json()["item"]["quantity"] == 2
+    assert client.get("/api/shopping").json() == []
+
+    # 2 -> 1 triggers shortfall of 1
+    adj = client.post(f"/api/items/{milk_data['id']}/adjust", json={"delta": -1})
+    assert adj.json()["added_to_shopping"] is True
+    shopping = client.get("/api/shopping").json()
+    assert len(shopping) == 1
+    assert shopping[0]["name"] == "Vollmilch"
+    assert shopping[0]["barcode"] == "4001234567890"
+    assert shopping[0]["quantity"] == 1
+
+    # A second reduction to 0 adds only the additional shortfall (1)
+    adj = client.post(f"/api/items/{milk_data['id']}/adjust", json={"delta": -1})
+    assert adj.json()["deleted"] is True
+    shopping = client.get("/api/shopping").json()
+    assert len(shopping) == 1
+    assert shopping[0]["quantity"] == 2
+
+    # Existing unchecked shopping quantities count towards the shortfall
+    for s in client.get("/api/shopping").json():
+        client.delete(f"/api/shopping/{s['id']}")
+    client.post("/api/shopping", json={"name": "Vollmilch", "quantity": 3, "unit": "Stk"})
+    replenished = client.post(
+        "/api/items",
+        json={"name": "Vollmilch", "barcode": "4001234567890", "quantity": 1, "min_quantity": 2},
+    ).json()
+    client.post(f"/api/items/{replenished['id']}/adjust", json={"delta": -1})
+    assert client.get("/api/shopping").json()[0]["quantity"] == 3  # already covered
+
+    # scan_code (mode out): sums batches with the same barcode
+    for s in client.get("/api/shopping").json():
+        client.delete(f"/api/shopping/{s['id']}")
+    batch_a = client.post(
+        "/api/items",
+        json={"name": "Vollmilch", "barcode": "4001234567890", "quantity": 1, "min_quantity": 3},
+    ).json()
+    client.post(
+        "/api/items",
+        json={"name": "Vollmilch", "barcode": "4001234567890", "quantity": 1, "min_quantity": 0},
+    )
+    scan = client.post(
+        "/api/scan",
+        json={"code": "4001234567890", "mode": "out", "quantity": 1},
+    )
+    assert scan.status_code == 200
+    # 1 remaining across the two batches -> shortfall of 2
+    assert client.get("/api/shopping").json()[0]["quantity"] == 2
+    assert batch_a["min_quantity"] == 3
+
+    # update_item lowering quantity triggers restock
+    for s in client.get("/api/shopping").json():
+        client.delete(f"/api/shopping/{s['id']}")
+    staple = client.post(
+        "/api/items",
+        json={"name": "Reis", "quantity": 5, "min_quantity": 3, "is_favorite": True},
+    ).json()
+    upd = client.put(f"/api/items/{staple['id']}", json={"quantity": 1})
+    assert upd.status_code == 200
+    assert upd.json()["is_favorite"] is True
+    assert upd.json()["min_quantity"] == 3
+    shopping = client.get("/api/shopping").json()
+    assert [(s["name"], s["quantity"]) for s in shopping] == [("Reis", 2)]
+
+    # cook_recipe decreasing a staple below min_quantity also auto-restocks
+    for s in client.get("/api/shopping").json():
+        client.delete(f"/api/shopping/{s['id']}")
+    client.post("/api/items", json={"name": "Eier", "quantity": 4, "min_quantity": 3, "unit": "Stk"})
+    rec = client.post(
+        "/api/recipes",
+        json={"name": "Spiegelei", "ingredients": [{"name": "Eier", "quantity": 2, "unit": "Stk"}]},
+    ).json()
+    cook = client.post(f"/api/recipes/{rec['id']}/cook")
+    assert cook.status_code == 200
+    assert cook.json()["decremented_items"] == ["Eier"]
+    # 4 -> 3 is still at min_quantity, so no restock; cook once more with 2 servings
+    assert client.get("/api/shopping").json() == []
+    client.post(f"/api/recipes/{rec['id']}/cook", json={"servings": 4})
+    # 3 -> 1 => shortfall of 2
+    assert [(s["name"], s["quantity"]) for s in client.get("/api/shopping").json()] == [("Eier", 2)]
+
+    # Update favorite / min_quantity through ItemUpdate
+    fav_update = client.put(f"/api/items/{butter['id']}", json={"is_favorite": True, "min_quantity": 1})
+    assert fav_update.json()["is_favorite"] is True
+    assert fav_update.json()["min_quantity"] == 1
+    assert [it["name"] for it in client.get("/api/items?favorites_only=true").json()] == ["Butter", "Reis"]
+
+
+def test_items_migration_adds_favorite_and_min_quantity(tmp_path, monkeypatch):
+    import sqlite3
+
+    from db import init_db
+
+    db_file = tmp_path / "legacy_items.db"
+    conn = sqlite3.connect(str(db_file))
+    conn.executescript(
+        """
+        CREATE TABLE items (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            barcode TEXT,
+            name TEXT NOT NULL,
+            quantity INTEGER NOT NULL DEFAULT 1,
+            unit TEXT NOT NULL DEFAULT 'Stk',
+            expiry_date TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        INSERT INTO items (name, created_at, updated_at)
+        VALUES ('Altbestand', '2026-01-01', '2026-01-01');
+        """
+    )
+    conn.commit()
+    conn.close()
+
+    init_db(str(db_file))
+    init_db(str(db_file))  # idempotent
+    with sqlite3.connect(str(db_file)) as c:
+        c.row_factory = sqlite3.Row
+        cols = {r["name"] for r in c.execute("PRAGMA table_info(items)").fetchall()}
+        assert {"is_favorite", "min_quantity"}.issubset(cols)
+        row = c.execute("SELECT * FROM items WHERE name = 'Altbestand'").fetchone()
+        assert row["is_favorite"] == 0
+        assert row["min_quantity"] == 0
