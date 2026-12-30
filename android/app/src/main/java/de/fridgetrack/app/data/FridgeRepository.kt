@@ -38,6 +38,9 @@ import kotlin.math.roundToInt
 data class FridgeUiState(
     val connectionMode: ConnectionMode = ConnectionMode.CHECKING,
     val settings: AppSettings = AppSettings(),
+    val authRequired: Boolean = false,
+    val loginEndpoint: String = "/api/auth/login",
+    val sessionExpired: Boolean = false,
     val inventory: List<InventoryItem> = emptyList(),
     val scanMode: ScanMode = ScanMode.REIN,
     val scanHistory: List<ScanEvent> = emptyList(),
@@ -110,13 +113,44 @@ class FridgeRepository(
         _uiState.update { it.copy(connectionMode = ConnectionMode.CHECKING) }
         scope.launch {
             val (base, token) = currentBase()
-            val healthy = apiClient.checkHealth(base, token)
-            if (healthy) {
+            // Probe auth config first, defaulting to no-auth on any failure so
+            // self-hosted / legacy backends never see a login screen.
+            val authConfig = apiClient.getAuthConfig(base, token).getOrDefault(
+                FridgeApiClient.AuthConfig(authRequired = false)
+            )
+            val authRequired = authConfig.authRequired
+            val loginEndpoint = authConfig.loginEndpoint
+            _uiState.update {
+                it.copy(
+                    authRequired = authRequired,
+                    loginEndpoint = loginEndpoint
+                )
+            }
+            if (authRequired && token.isBlank()) {
+                _uiState.update { it.copy(connectionMode = ConnectionMode.OFFLINE, sessionExpired = false) }
+                return@launch
+            }
+            val healthResult = apiClient.get(base, token, "/api/health")
+            if (healthResult.isSuccess) {
                 val inv = apiClient.fetchInventory(base, token)
                 val shop = apiClient.get(base, token, "/api/shopping")
                 val rec = apiClient.fetchRecipes(base, token)
                 val plan = apiClient.fetchMealPlan(base, token)
                 val rcpts = apiClient.fetchReceipts(base, token)
+                val unauthorized = isUnauthorized(healthResult.exceptionOrNull())
+                    || isUnauthorized(shop.exceptionOrNull())
+                    || isUnauthorized(plan.exceptionOrNull())
+                if (unauthorized && authRequired) {
+                    _uiState.update {
+                        it.copy(
+                            connectionMode = ConnectionMode.OFFLINE,
+                            sessionExpired = true,
+                            settings = it.settings.copy(apiToken = "")
+                        )
+                    }
+                    saveSettings(_uiState.value.settings)
+                    return@launch
+                }
                 val errors = buildList {
                     if (inv == null) add("Bestand")
                     if (shop.isFailure) add("Einkaufsliste")
@@ -128,6 +162,7 @@ class FridgeRepository(
                     val updatedInv = inv ?: state.inventory
                     state.copy(
                         connectionMode = ConnectionMode.LIVE,
+                        sessionExpired = false,
                         inventory = updatedInv,
                         shoppingList = shop.getOrNull()?.let { apiClient.parseShopping(it) } ?: state.shoppingList,
                         recipes = syncRecipeStock(rec ?: state.recipes, updatedInv),
@@ -144,9 +179,18 @@ class FridgeRepository(
         }
     }
 
+    private fun isUnauthorized(error: Throwable?): Boolean =
+        error?.message?.startsWith("HTTP 401") == true
+
+    /** Persists a login session token and reloads backend data. */
+    fun setSessionToken(token: String) {
+        val trimmed = token.trim()
+        updateSettings(_uiState.value.settings.copy(apiToken = trimmed))
+    }
+
     fun updateSettings(newSettings: AppSettings) {
         saveSettings(newSettings)
-        _uiState.update { it.copy(settings = newSettings) }
+        _uiState.update { it.copy(settings = newSettings, sessionExpired = false) }
         refreshConnection()
     }
 
@@ -155,7 +199,19 @@ class FridgeRepository(
     }
 
     private fun setStatus(message: String) {
-        _uiState.update { it.copy(statusMessage = message) }
+        val unauthorized = message.contains("HTTP 401") && _uiState.value.authRequired
+        _uiState.update {
+            if (unauthorized) {
+                it.copy(
+                    statusMessage = message,
+                    sessionExpired = true,
+                    settings = it.settings.copy(apiToken = "")
+                )
+            } else {
+                it.copy(statusMessage = message)
+            }
+        }
+        if (unauthorized) saveSettings(_uiState.value.settings)
     }
 
     // -----------------------------------------------------------------------

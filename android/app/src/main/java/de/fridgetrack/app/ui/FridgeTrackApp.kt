@@ -70,6 +70,7 @@ import de.fridgetrack.app.ui.screens.AusgabenScreen
 import de.fridgetrack.app.ui.screens.EinkaufScreen
 import de.fridgetrack.app.ui.screens.EssensplanScreen
 import de.fridgetrack.app.ui.screens.KuehlschrankScreen
+import de.fridgetrack.app.ui.screens.LoginScreen
 import de.fridgetrack.app.ui.screens.RezepteScreen
 import de.fridgetrack.app.ui.screens.ScannenScreen
 import de.fridgetrack.app.ui.theme.FridgeColors
@@ -104,6 +105,9 @@ fun FridgeTrackApp(
     val currentRoute = navBackStackEntry?.destination?.route ?: FridgeTab.KUEHLSCHRANK.route
     val snackbarHostState = remember { androidx.compose.material3.SnackbarHostState() }
     var showSettingsDialog by remember { mutableStateOf(false) }
+    val apiClient = remember { FridgeApiClient() }
+    val needsLogin = state.authRequired &&
+        (state.settings.apiToken.isBlank() || state.sessionExpired)
 
     LaunchedEffect(state.statusMessage) {
         val msg = state.statusMessage
@@ -113,6 +117,15 @@ fun FridgeTrackApp(
         }
     }
 
+    if (needsLogin) {
+        LoginScreen(
+            settings = state.settings,
+            loginEndpoint = state.loginEndpoint,
+            apiClient = apiClient,
+            onLoginSuccess = { token -> repo.setSessionToken(token) },
+            onOpenServerSettings = { showSettingsDialog = true }
+        )
+    } else {
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
@@ -308,6 +321,7 @@ fun FridgeTrackApp(
             onSave = repo::updateSettings
         )
     }
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -333,6 +347,7 @@ private fun SettingsDialog(
         availableRelease = null
         scope.launch {
             val result = apiClient.checkLatestApp(currentSettings.serverUrl, currentSettings.apiToken)
+                .recoverCatching { apiClient.checkLatestAppFromGitHub().getOrThrow() }
             result.onSuccess { release ->
                 availableRelease = release
                 updateStatus = if (release.versionCode > BuildConfig.VERSION_CODE) {
@@ -361,14 +376,18 @@ private fun SettingsDialog(
         }
         val apkUrl = apiClient.resolveApkUrl(currentSettings.serverUrl, release.apkUrl)
         if (apkUrl.isBlank()) {
-            updateStatus = "Keine APK-URL für das Update vorhanden"
+            updateStatus = "Keine sichere HTTPS-APK-URL für das Update vorhanden"
+            return
+        }
+        if (release.sha256.isBlank()) {
+            updateStatus = "Kein SHA-256-Prüfwert im Release vorhanden – Installation abgebrochen. Bitte Release mit Asset-Digest veröffentlichen."
             return
         }
         val destFile = File(context.cacheDir, "updates/FridgeTrack.apk")
         updateStatus = "Lade Update herunter…"
         updateProgress = 0
         scope.launch {
-            apiClient.downloadApk(apkUrl, destFile) { pct -> updateProgress = pct }
+            apiClient.downloadApk(apkUrl, destFile, release.sha256) { pct -> updateProgress = pct }
                 .onSuccess {
                     updateProgress = null
                     updateStatus = "Installation wird gestartet…"
