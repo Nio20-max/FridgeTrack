@@ -50,9 +50,12 @@ from db import (
 
 USERNAME_RE = re.compile(r"^[A-Za-z0-9_.@-]{3,32}$")
 MIN_PASSWORD_LENGTH = 10
-SCRYPT_N = 2**14
+# 2**16 with r=8 needs 64 MiB; OpenSSL's default 32 MiB scrypt maxmem must be
+# raised explicitly (see _scrypt).
+SCRYPT_N = 2**16
 SCRYPT_R = 8
 SCRYPT_P = 1
+SCRYPT_MAXMEM = 256 * 1024 * 1024
 
 # Paths reachable without authentication in token/accounts modes.
 PUBLIC_API_PREFIXES = (
@@ -84,22 +87,24 @@ def _ensure_auth_db() -> str:
 
 auth_router = APIRouter(prefix="/api/auth", tags=["auth"])
 
-# Bounded in-memory rate limiting for login/register (per client IP).
-# This is a lite guard against brute force, not a production distributed limiter.
-_RATE_LIMIT_MAX_ATTEMPTS = 10
+# Bounded in-memory rate limiting for login/register with separate buckets.
+# Login is keyed by (client IP, normalized username) plus a higher per-IP cap,
+# so one noisy IP cannot lock out every other user on the host. Registration
+# uses its own higher, IP-keyed bucket. X-Forwarded-For is never trusted.
+_RATE_LIMIT_MAX_ATTEMPTS = 10  # per (IP, username) login attempts / window
+_LOGIN_IP_MAX_ATTEMPTS = 60  # total login attempts per IP / window
+_REGISTER_MAX_ATTEMPTS = 20  # registration attempts per IP / window
 _RATE_LIMIT_WINDOW_SECONDS = 60.0
 _RATE_LIMIT_MAX_KEYS = 500
 _rate_lock = threading.Lock()
-_rate_attempts: OrderedDict[str, deque[float]] = OrderedDict()
+_rate_attempts: OrderedDict[Any, deque[float]] = OrderedDict()
 
 
 def _client_key(request: Request) -> str:
     return request.client.host if request.client else "unknown"
 
 
-def _check_rate_limit(request: Request) -> None:
-    key = _client_key(request)
-    now = time.monotonic()
+def _hit_rate_limit(key: Any, max_attempts: int, now: float) -> None:
     with _rate_lock:
         while _rate_attempts and len(_rate_attempts) >= _RATE_LIMIT_MAX_KEYS:
             _rate_attempts.popitem(last=False)
@@ -107,7 +112,7 @@ def _check_rate_limit(request: Request) -> None:
         cutoff = now - _RATE_LIMIT_WINDOW_SECONDS
         while attempts and attempts[0] <= cutoff:
             attempts.popleft()
-        if len(attempts) >= _RATE_LIMIT_MAX_ATTEMPTS:
+        if len(attempts) >= max_attempts:
             raise HTTPException(
                 status_code=status.HTTP_429_TOO_MANY_REQUESTS,
                 detail="Too many attempts, please try again later",
@@ -116,11 +121,34 @@ def _check_rate_limit(request: Request) -> None:
         _rate_attempts.move_to_end(key)
 
 
+def _check_login_rate_limit(request: Request, username: str) -> None:
+    ip = _client_key(request)
+    now = time.monotonic()
+    _hit_rate_limit(("login", ip, username.strip().lower()), _RATE_LIMIT_MAX_ATTEMPTS, now)
+    _hit_rate_limit(("login-ip", ip), _LOGIN_IP_MAX_ATTEMPTS, now)
+
+
+def _check_register_rate_limit(request: Request) -> None:
+    _hit_rate_limit(
+        ("register", _client_key(request)), _REGISTER_MAX_ATTEMPTS, time.monotonic()
+    )
+
+
+def _scrypt(password: str, salt: bytes, n: int, r: int, p: int, dklen: int) -> bytes:
+    return hashlib.scrypt(
+        password.encode("utf-8"),
+        salt=salt,
+        n=n,
+        r=r,
+        p=p,
+        dklen=dklen,
+        maxmem=SCRYPT_MAXMEM,
+    )
+
+
 def hash_password(password: str) -> str:
     salt = secrets.token_bytes(16)
-    dk = hashlib.scrypt(
-        password.encode("utf-8"), salt=salt, n=SCRYPT_N, r=SCRYPT_R, p=SCRYPT_P, dklen=32
-    )
+    dk = _scrypt(password, salt, SCRYPT_N, SCRYPT_R, SCRYPT_P, 32)
     return f"scrypt${SCRYPT_N}${SCRYPT_R}${SCRYPT_P}${salt.hex()}${dk.hex()}"
 
 
@@ -130,17 +158,19 @@ def verify_password(password: str, stored: str) -> bool:
         if algo != "scrypt":
             return False
         n, r, p = int(n_s), int(r_s), int(p_s)
-        if n <= 0 or r <= 0 or p <= 0 or n & (n - 1):
+        if (
+            n <= 0
+            or n > SCRYPT_N
+            or n & (n - 1)
+            or r != SCRYPT_R
+            or p != SCRYPT_P
+            or len(salt_hex) != 32
+            or len(dk_hex) != 64
+        ):
             return False
+        salt = bytes.fromhex(salt_hex)
         expected = bytes.fromhex(dk_hex)
-        actual = hashlib.scrypt(
-            password.encode("utf-8"),
-            salt=bytes.fromhex(salt_hex),
-            n=n,
-            r=r,
-            p=p,
-            dklen=len(expected),
-        )
+        actual = _scrypt(password, salt, n, r, p, len(expected))
         return hmac.compare_digest(actual, expected)
     except (ValueError, TypeError):
         return False
@@ -179,6 +209,11 @@ def _extract_bearer(request: Request) -> str | None:
         token = parts[1].strip()
         return token or None
     return None
+
+
+def _purge_expired_sessions(conn: sqlite3.Connection) -> None:
+    """Opportunistically delete expired sessions during login/register."""
+    conn.execute("DELETE FROM sessions WHERE expires_at <= ?", (time.time(),))
 
 
 def _create_session(conn: sqlite3.Connection, user_id: str) -> tuple[str, float]:
@@ -365,24 +400,35 @@ def register(payload: RegisterRequest, request: Request):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN, detail="Registration is disabled"
         )
-    _check_rate_limit(request)
+    _check_register_rate_limit(request)
     username = _validate_username(payload.username)
     _validate_password(payload.password)
     user_id = secrets.token_urlsafe(16)
     now = utc_now_iso()
+    db_path = user_db_path(Path(get_db_path()).parent, user_id)
+    # Initialize this user's isolated application database BEFORE committing the
+    # user/session rows so a failure cannot leave an orphan account behind.
+    init_db(db_path)
     try:
         with db_session(_ensure_auth_db()) as conn:
+            _purge_expired_sessions(conn)
             conn.execute(
                 "INSERT INTO users (id, username, password_hash, created_at) VALUES (?, ?, ?, ?)",
                 (user_id, username, hash_password(payload.password), now),
             )
             token, expires_at = _create_session(conn, user_id)
     except sqlite3.IntegrityError:
+        # Compensating cleanup if another request won the username race.
+        user_dir = Path(db_path).parent
+        for suffix in ("", "-wal", "-shm"):
+            Path(db_path + suffix).unlink(missing_ok=True)
+        try:
+            user_dir.rmdir()
+        except OSError:
+            pass
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT, detail="Username already exists"
         )
-    # Initialize this user's isolated application database.
-    init_db(user_db_path(Path(get_db_path()).parent, user_id))
     response_data = {"user_id": user_id, "username": username}
     response_data.update(_session_response(token, expires_at))
     return JSONResponse(response_data, status_code=status.HTTP_201_CREATED)
@@ -392,8 +438,8 @@ def register(payload: RegisterRequest, request: Request):
 def login(payload: LoginRequest, request: Request):
     if get_auth_mode() != "accounts":
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
-    _check_rate_limit(request)
     username = payload.username.strip().lower()
+    _check_login_rate_limit(request, username)
     with db_session(_ensure_auth_db()) as conn:
         row = conn.execute(
             "SELECT id, password_hash FROM users WHERE username = ?",
@@ -410,6 +456,7 @@ def login(payload: LoginRequest, request: Request):
     db_path = user_db_path(Path(get_db_path()).parent, user_id)
     init_db(db_path)
     with db_session(_ensure_auth_db()) as conn:
+        _purge_expired_sessions(conn)
         token, expires_at = _create_session(conn, user_id)
     return JSONResponse(_session_response(token, expires_at))
 
@@ -443,6 +490,18 @@ def logout(request: Request) -> dict[str, Any]:
         )
     with db_session(_ensure_auth_db()) as conn:
         conn.execute("DELETE FROM sessions WHERE token_hash = ?", (_hash_token(token),))
+        conn.commit()
+    return JSONResponse({"status": "ok"})
+
+
+@auth_router.delete("/sessions")
+def logout_all_sessions(request: Request) -> JSONResponse:
+    """Revoke every active session for the authenticated user (all devices)."""
+    if get_auth_mode() != "accounts":
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
+    user_id = require_user(request)
+    with db_session(_ensure_auth_db()) as conn:
+        conn.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
         conn.commit()
     return JSONResponse({"status": "ok"})
 

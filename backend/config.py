@@ -1,9 +1,12 @@
 """Configuration helpers for FridgeTrack backend."""
 
 import os
+import re
 from pathlib import Path
+from urllib.parse import urlsplit
 
 VALID_AUTH_MODES = frozenset({"off", "token", "accounts"})
+_AUTH_ORIGIN_RE = re.compile(r"^https://[A-Za-z0-9.-]+(?::[0-9]{1,5})?$")
 
 
 def get_db_path() -> str:
@@ -11,13 +14,21 @@ def get_db_path() -> str:
 
 
 def get_auth_mode() -> str:
-    """Return 'off' (default), 'token', or 'accounts'.
+    """Return 'off' (only when unset/empty), 'token', or 'accounts'.
 
-    Unrecognised values fall back to 'off' so a typo can never lock out a
-    self-hosted deployment.
+    A misspelled or unknown value must NEVER silently downgrade an installation
+    to unauthenticated 'off' mode; raise instead so startup fails closed.
     """
-    mode = os.environ.get("FRIDGETRACK_AUTH_MODE", "off").strip().lower()
-    return mode if mode in VALID_AUTH_MODES else "off"
+    raw = os.environ.get("FRIDGETRACK_AUTH_MODE", "")
+    mode = raw.strip().lower()
+    if not mode:
+        return "off"
+    if mode not in VALID_AUTH_MODES:
+        raise ValueError(
+            f"Invalid FRIDGETRACK_AUTH_MODE={raw!r}; expected one of "
+            f"{sorted(VALID_AUTH_MODES)} (or unset/empty for 'off')"
+        )
+    return mode
 
 
 def get_api_token() -> str:
@@ -27,6 +38,40 @@ def get_api_token() -> str:
 def get_auth_origin() -> str:
     """Single allowed browser origin in accounts mode (no wildcard CORS)."""
     return os.environ.get("FRIDGETRACK_AUTH_ORIGIN", "").strip().rstrip("/")
+
+
+def validate_auth_origin() -> str:
+    """Validate the exact HTTPS origin required in accounts mode.
+
+    Returns the normalized origin or raises ValueError on missing/invalid values
+    (including '*'), so startup fails closed instead of breaking the web UI with
+    403 on every state-changing request.
+    """
+    origin = get_auth_origin()
+    if not origin or origin == "*" or not _AUTH_ORIGIN_RE.fullmatch(origin):
+        raise ValueError(
+            "FRIDGETRACK_AUTH_ORIGIN must be an exact https://host[:port] origin "
+            f"(no wildcard, path, query or userinfo); got {origin!r}"
+        )
+    try:
+        parsed = urlsplit(origin)
+        port = parsed.port
+    except ValueError as exc:
+        raise ValueError(f"Invalid FRIDGETRACK_AUTH_ORIGIN={origin!r}") from exc
+    if parsed.scheme != "https" or not parsed.hostname or port == 0 or (port is not None and port > 65535):
+        raise ValueError(
+            "FRIDGETRACK_AUTH_ORIGIN must be an exact https://host[:port] origin; "
+            f"got {origin!r}"
+        )
+    return parsed.geturl().rstrip("/")
+
+
+def validate_auth_config() -> str:
+    """Fail-closed startup validation of auth-related configuration."""
+    mode = get_auth_mode()
+    if mode == "accounts":
+        validate_auth_origin()
+    return mode
 
 
 def get_registration_enabled() -> bool:
@@ -40,9 +85,9 @@ def get_registration_enabled() -> bool:
 
 def get_session_ttl_seconds() -> int:
     try:
-        return max(60, int(os.environ.get("FRIDGETRACK_SESSION_TTL_SECONDS", "604800")))
+        return max(60, int(os.environ.get("FRIDGETRACK_SESSION_TTL_SECONDS", "86400")))
     except ValueError:
-        return 604800
+        return 86400
 
 
 def get_host() -> str:

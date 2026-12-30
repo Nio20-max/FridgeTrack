@@ -20,7 +20,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from auth import AuthMiddleware, auth_router, init_auth_storage
-from config import get_app_dir, get_auth_mode, get_auth_origin, get_host, get_port, get_web_dir
+from config import get_app_dir, get_auth_mode, get_auth_origin, get_host, get_port, get_web_dir, validate_auth_config
 from db import db_session, init_db, utc_now_iso
 from models import (
     HealthResponse,
@@ -149,8 +149,13 @@ def _insert_recipe(conn, payload: RecipeImportRequest | RecipeCreate | dict[str,
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    # Fail closed on auth misconfiguration before serving any request.
+    try:
+        mode = validate_auth_config()
+    except ValueError as exc:
+        raise RuntimeError(f"Invalid auth configuration: {exc}") from exc
     init_db()
-    if get_auth_mode() == "accounts":
+    if mode == "accounts":
         init_auth_storage()
     yield
 
@@ -357,7 +362,18 @@ def _is_allowed_apk_url(url: str) -> bool:
         return False
     if parsed.scheme.lower() != "https" or not parsed.hostname:
         return False
+    if parsed.username or parsed.password:
+        return False
+    try:
+        port = parsed.port
+    except ValueError:
+        return False
+    if port not in (None, 443):
+        return False
     host = parsed.hostname.lower()
+    if host.endswith("."):
+        host = host[:-1]
+    # Align with Android: github.com / *.github.com, and exact objects.githubusercontent.com
     return host in ALLOWED_GITHUB_APK_HOSTS or host.endswith(".github.com")
 
 

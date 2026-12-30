@@ -209,6 +209,24 @@ class RecipeServingsRequest(BaseModel):
 import ipaddress as _ipaddress
 import os
 import re as _re
+import socket as _socket
+
+_NUMERIC_IPV4_RE = _re.compile(r"^[0-9a-fA-FxX.]+$")
+
+
+def _numeric_alternate_ipv4(host: str) -> str | None:
+    """Canonicalize numeric-alternate IPv4 literals (0177.0.0.1, 2130706433, 0x7f000001).
+
+    Returns None for ordinary hostnames. Raises ValueError for numeric-looking hosts
+    that cannot be parsed as an IPv4 literal, so they cannot slip through to DNS.
+    """
+    stripped = host.strip("[]")
+    if not _NUMERIC_IPV4_RE.fullmatch(stripped) or not any(c.isdigit() for c in stripped):
+        return None
+    try:
+        return _socket.inet_ntoa(_socket.inet_aton(stripped))
+    except OSError as exc:
+        raise ValueError("invalid numeric IP literal") from exc
 
 
 def _validate_import_url(v: str) -> str:
@@ -219,6 +237,11 @@ def _validate_import_url(v: str) -> str:
     if parsed.username or parsed.password:
         raise ValueError("url must not contain credentials")
     hostname = (parsed.hostname or "").lower()
+    if not hostname:
+        raise ValueError("url must include a hostname")
+    # Strip a single trailing dot (FQDN root label) before any checks
+    if hostname.endswith("."):
+        hostname = hostname[:-1]
     if not hostname:
         raise ValueError("url must include a hostname")
     insecure_allowed = os.environ.get("FRIDGETRACK_ALLOW_INSECURE_IMPORT", "").strip().lower() in (
@@ -236,9 +259,14 @@ def _validate_import_url(v: str) -> str:
         raise ValueError("only http(s) URLs are allowed")
     if hostname in ("localhost", "metadata.google.internal") or hostname.endswith(".local"):
         raise ValueError("hostname not allowed")
-    # Reject literal IP addresses that are not globally routable (DNS rebinding / metadata SSRF)
+    # Reject literal IP addresses (including octal/decimal/hex/short numeric forms)
+    # that are not globally routable (DNS rebinding / metadata SSRF)
+    literal = hostname.strip("[]")
+    alternate = _numeric_alternate_ipv4(literal)
+    if alternate is not None:
+        literal = alternate
     try:
-        addr = _ipaddress.ip_address(hostname.strip("[]"))
+        addr = _ipaddress.ip_address(literal)
     except ValueError:
         pass
     else:
