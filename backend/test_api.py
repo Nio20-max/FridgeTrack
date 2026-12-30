@@ -1961,10 +1961,10 @@ def test_shopping_update_quantity(client: TestClient):
     assert empty.status_code == 200
     assert empty.json()["quantity"] == 4
 
-    # Null on other NOT NULL columns must not cause a 500
+    # Null on other NOT NULL columns is rejected (no 500, no partial write)
     null_name = client.put(f"/api/shopping/{item_id}", json={"name": None})
-    assert null_name.status_code == 200
-    assert null_name.json()["name"] == "Brot"
+    assert null_name.status_code == 422
+    assert get_row()["name"] == "Brot"
     assert get_row()["quantity"] == 4
 
     # Nonexistent shopping item returns 404
@@ -1980,3 +1980,99 @@ def test_shopping_update_quantity(client: TestClient):
     another = client.post("/api/shopping", json={"name": "Butter", "quantity": 3})
     assert another.status_code == 201
     assert another.json()["quantity"] == 3
+
+
+def test_shopping_update_clear_nullable_fields_with_explicit_null(client: TestClient):
+    created = client.post(
+        "/api/shopping",
+        json={
+            "name": "Brot",
+            "barcode": "4001234567890",
+            "quantity": 2,
+            "unit": "Stk",
+            "category": "Backwaren",
+            "notes": "Vollkorn",
+            "checked": False,
+        },
+    )
+    assert created.status_code == 201
+    item_id = created.json()["id"]
+
+    def get_row() -> dict:
+        rows = [r for r in client.get("/api/shopping").json() if r["id"] == item_id]
+        assert len(rows) == 1
+        return rows[0]
+
+    # Clear each nullable column individually with explicit null
+    for field in ("barcode", "category", "notes"):
+        resp = client.put(f"/api/shopping/{item_id}", json={field: None})
+        assert resp.status_code == 200, resp.text
+        assert resp.json()[field] is None
+        assert get_row()[field] is None
+
+    # All other fields stay intact and NULL is persisted in the DB
+    row = get_row()
+    assert row["name"] == "Brot"
+    assert row["quantity"] == 2
+    assert row["unit"] == "Stk"
+    assert row["checked"] is False
+    assert row["barcode"] is None
+    assert row["category"] is None
+    assert row["notes"] is None
+
+    # Clearing all nullable columns at once also works
+    created2 = client.post(
+        "/api/shopping",
+        json={
+            "name": "Käse",
+            "barcode": "1234567890123",
+            "quantity": 1,
+            "unit": "Stk",
+            "category": "Milchprodukte",
+            "notes": "Gouda",
+        },
+    )
+    assert created2.status_code == 201
+    item2_id = created2.json()["id"]
+    clear_all = client.put(
+        f"/api/shopping/{item2_id}",
+        json={"barcode": None, "category": None, "notes": None},
+    )
+    assert clear_all.status_code == 200
+    assert all(clear_all.json()[f] is None for f in ("barcode", "category", "notes"))
+    stored2 = next(r for r in client.get("/api/shopping").json() if r["id"] == item2_id)
+    assert all(stored2[f] is None for f in ("barcode", "category", "notes"))
+    assert stored2["name"] == "Käse"
+
+
+def test_shopping_update_rejects_explicit_null_for_not_null_fields(client: TestClient):
+    created = client.post(
+        "/api/shopping",
+        json={
+            "name": "Brot",
+            "barcode": "4001234567890",
+            "quantity": 2,
+            "unit": "Stk",
+            "category": "Backwaren",
+            "notes": "Vollkorn",
+            "checked": True,
+        },
+    )
+    assert created.status_code == 201
+    item_id = created.json()["id"]
+    before = next(r for r in client.get("/api/shopping").json() if r["id"] == item_id)
+
+    for field in ("name", "unit", "quantity", "checked"):
+        resp = client.put(f"/api/shopping/{item_id}", json={field: None})
+        assert resp.status_code == 422, f"expected 422 for {field}=None, got {resp.status_code}"
+        after = next(r for r in client.get("/api/shopping").json() if r["id"] == item_id)
+        assert after == before, f"{field}=None must not partially write"
+
+    # Mixed payload with a valid field and a null NOT NULL field must not partially apply
+    mixed = client.put(
+        f"/api/shopping/{item_id}",
+        json={"quantity": 9, "checked": None, "notes": "sollte nicht gespeichert werden"},
+    )
+    assert mixed.status_code == 422
+    after = next(r for r in client.get("/api/shopping").json() if r["id"] == item_id)
+    assert after == before

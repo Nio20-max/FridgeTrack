@@ -55,6 +55,7 @@ from services import (
 )
 
 MEAL_TYPE_ORDER = {"breakfast": 0, "lunch": 1, "dinner": 2, "snack": 3}
+NULLABLE_SHOPPING_FIELDS = {"barcode", "category", "notes"}
 
 
 def _get_recipe_or_404(conn, recipe_id: int):
@@ -555,7 +556,7 @@ def update_shopping_item(item_id: int, payload: ShoppingItemUpdate) -> dict[str,
     updates = {
         key: value
         for key, value in payload.model_dump(exclude_unset=True).items()
-        if value is not None
+        if value is not None or key in NULLABLE_SHOPPING_FIELDS
     }
     if "checked" in updates:
         updates["checked"] = 1 if updates["checked"] else 0
