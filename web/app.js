@@ -57,6 +57,7 @@ const state = {
 
   shopping: [],
   shoppingLoading: true,
+  shoppingQtyPending: new Set(),
 
   receipts: [],
   expensesSummary: null,
@@ -1462,12 +1463,19 @@ function renderShopping() {
       <div class="shopping-group">
         <h2 class="shopping-group-title">${escapeHtml(category)}</h2>
         <div class="shopping-list">${sorted.map((item) => `
-          <div class="shopping-row ${item.checked ? 'checked' : ''}">
+          <div class="shopping-row ${item.checked ? 'checked' : ''}" data-shopping-row="${escapeHtml(item.id)}">
             <label class="shopping-check-label">
               <input type="checkbox" data-toggle-shopping="${escapeHtml(item.id)}" ${item.checked ? 'checked' : ''}>
-              <span class="shopping-item-name"><strong>${escapeHtml(item.name)}</strong><span class="muted-text">(${escapeHtml(item.quantity)} ${escapeHtml(item.unit)})</span></span>
+              <span class="shopping-item-name"><strong>${escapeHtml(item.name)}</strong><span class="muted-text">(${escapeHtml(formatQuantity(item.quantity))} ${escapeHtml(item.unit)})</span></span>
             </label>
-            <button type="button" class="btn btn-icon btn-ghost" data-delete-shopping="${escapeHtml(item.id)}" aria-label="${escapeHtml(item.name)} entfernen" title="Entfernen">✕</button>
+            <div class="shopping-row-actions">
+              <div class="stepper stepper-sm" role="group" aria-label="Menge ändern für ${escapeHtml(item.name)}">
+                <button type="button" class="stepper-btn" data-shopping-qty-delta="-1" data-shopping-qty-id="${escapeHtml(item.id)}" aria-label="Menge verringern" ${item.quantity <= 1 ? 'disabled' : ''}>−</button>
+                <span class="stepper-val stepper-val-compact" data-shopping-qty-val="${escapeHtml(item.id)}">${escapeHtml(formatQuantity(item.quantity))}</span>
+                <button type="button" class="stepper-btn" data-shopping-qty-delta="1" data-shopping-qty-id="${escapeHtml(item.id)}" aria-label="Menge erhöhen">+</button>
+              </div>
+              <button type="button" class="btn btn-icon btn-ghost" data-delete-shopping="${escapeHtml(item.id)}" aria-label="${escapeHtml(item.name)} entfernen" title="Entfernen">✕</button>
+            </div>
           </div>`).join('')}
         </div>
       </div>`;
@@ -1499,6 +1507,34 @@ async function toggleShoppingItem(id, checked) {
     if (item) item.checked = checked;
     renderShopping();
   } catch (err) { showToast(`Fehler: ${err.message}`, 'danger'); loadShopping(); }
+}
+
+async function adjustShoppingQuantity(id, delta) {
+  const key = String(id);
+  if (state.shoppingQtyPending.has(key)) return;
+  const item = state.shopping.find((i) => String(i.id) === key);
+  if (!item) return;
+  const previous = item.quantity;
+  const next = Math.max(1, Math.round((Number(previous) || 1) + delta));
+  if (next === previous) return;
+
+  state.shoppingQtyPending.add(key);
+  item.quantity = next;
+  renderShopping();
+  try {
+    const res = await apiFetch(`/shopping/${encodeURIComponent(id)}`, {
+      method: 'PUT', body: JSON.stringify({ quantity: next }),
+    });
+    if (res && res.quantity !== undefined) item.quantity = Number(res.quantity);
+    renderShopping();
+  } catch (err) {
+    item.quantity = previous;
+    renderShopping();
+    showToast(`Menge konnte nicht gespeichert werden: ${err.message}`, 'danger');
+  } finally {
+    state.shoppingQtyPending.delete(key);
+    renderShopping();
+  }
 }
 
 async function deleteShoppingItem(id) {
@@ -2036,6 +2072,11 @@ function bindEvents() {
     if (cb) toggleShoppingItem(cb.dataset.toggleShopping, cb.checked);
   });
   $('#shopping-list-container')?.addEventListener('click', (e) => {
+    const qtyBtn = e.target.closest('[data-shopping-qty-delta]');
+    if (qtyBtn) {
+      adjustShoppingQuantity(qtyBtn.dataset.shoppingQtyId, Number(qtyBtn.dataset.shoppingQtyDelta) || 0);
+      return;
+    }
     const del = e.target.closest('[data-delete-shopping]');
     if (del) deleteShoppingItem(del.dataset.deleteShopping);
   });

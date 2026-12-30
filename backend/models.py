@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 from datetime import date
-from typing import Literal, Optional
+from typing import Any, Literal, Optional
 from urllib.parse import urlparse
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, StrictInt, ValidationInfo, field_validator
 
 
 def _validate_iso_date(v: Optional[str]) -> Optional[str]:
@@ -118,7 +118,7 @@ class ScanRequest(BaseModel):
 class ShoppingItemCreate(BaseModel):
     name: str = Field(..., min_length=1)
     barcode: Optional[str] = None
-    quantity: int = Field(default=1, ge=1)
+    quantity: StrictInt = Field(default=1, ge=1)
     unit: str = "Stk"
     category: Optional[str] = None
     checked: bool = False
@@ -133,11 +133,18 @@ class ShoppingItemCreate(BaseModel):
 class ShoppingItemUpdate(BaseModel):
     name: Optional[str] = Field(default=None, min_length=1)
     barcode: Optional[str] = None
-    quantity: Optional[int] = Field(default=None, ge=1)
+    quantity: Optional[StrictInt] = Field(default=None, ge=1)
     unit: Optional[str] = None
     category: Optional[str] = None
     checked: Optional[bool] = None
     notes: Optional[str] = None
+
+    @field_validator("name", "unit", "checked", "quantity")
+    @classmethod
+    def validate_not_null(cls, v: Any, info: ValidationInfo) -> Any:
+        if v is None:
+            raise ValueError(f"{info.field_name} must not be null")
+        return v
 
     @field_validator("name")
     @classmethod

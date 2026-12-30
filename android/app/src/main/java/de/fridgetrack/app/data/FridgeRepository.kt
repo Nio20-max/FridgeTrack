@@ -30,6 +30,7 @@ import java.time.LocalDate
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
+import java.util.Collections
 import java.util.Locale
 import java.util.UUID
 import kotlin.math.roundToInt
@@ -75,6 +76,9 @@ class FridgeRepository(
     val uiState: StateFlow<FridgeUiState> = _uiState.asStateFlow()
 
     private var importJobPolling = false
+
+    // Per-item in-flight guard for shopping quantity PUTs; prevents out-of-order writes on rapid taps.
+    private val shoppingQtyPending = Collections.synchronizedSet(mutableSetOf<String>())
 
     init {
         refreshConnection()
@@ -522,6 +526,46 @@ class FridgeRepository(
                     org.json.JSONObject().apply { put("checked", !item.checked) }
                 ).onFailure { setStatus("Einkaufsliste konnte nicht aktualisiert werden: ${it.message ?: "Unbekannter Fehler"}") }
             }
+        }
+    }
+
+    fun adjustShoppingQuantity(itemId: String, delta: Int) {
+        val newQuantity = synchronized(shoppingQtyPending) {
+            if (!shoppingQtyPending.add(itemId)) return
+            val item = _uiState.value.shoppingList.firstOrNull { it.id == itemId }
+                ?: run {
+                    shoppingQtyPending.remove(itemId)
+                    return@synchronized null
+                }
+            val next = (item.quantity + delta).coerceAtLeast(1)
+            if (next == item.quantity) {
+                shoppingQtyPending.remove(itemId)
+                return@synchronized null
+            }
+            _uiState.update { state ->
+                state.copy(
+                    shoppingList = state.shoppingList.map {
+                        if (it.id == itemId) it.copy(quantity = next) else it
+                    }
+                )
+            }
+            next
+        } ?: return
+        if (isLive() && itemId.toIntOrNull() != null) {
+            val (base, token) = currentBase()
+            scope.launch {
+                try {
+                    apiClient.updateShoppingQuantity(base, token, itemId, newQuantity)
+                        .onFailure {
+                            setStatus("Menge konnte nicht gespeichert werden: ${it.message ?: "Unbekannter Fehler"}")
+                            refreshConnection()
+                        }
+                } finally {
+                    shoppingQtyPending.remove(itemId)
+                }
+            }
+        } else {
+            shoppingQtyPending.remove(itemId)
         }
     }
 
