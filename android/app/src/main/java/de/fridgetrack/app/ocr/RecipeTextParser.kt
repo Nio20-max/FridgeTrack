@@ -5,7 +5,7 @@ import de.fridgetrack.app.model.RecipeDraft
 import de.fridgetrack.app.model.RecipeIngredient
 
 /**
- * Local fallback parser for recipe text extracted by ML Kit OCR when the backend
+ * Local fallback parser for recipe text extracted by offline Tesseract OCR when the backend
  * /api/recipes/parse-text endpoint is unreachable or returns an error.
  */
 object RecipeTextParser {

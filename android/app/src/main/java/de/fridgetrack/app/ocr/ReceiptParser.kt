@@ -1,41 +1,116 @@
 package de.fridgetrack.app.ocr
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
-import com.google.mlkit.vision.common.InputImage
-import com.google.mlkit.vision.text.TextRecognition
-import com.google.mlkit.vision.text.latin.TextRecognizerOptions
+import com.googlecode.tesseract.android.TessBaseAPI
 import de.fridgetrack.app.model.Receipt
 import de.fridgetrack.app.model.ReceiptLineItem
-import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileOutputStream
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.UUID
-import kotlin.coroutines.resume
 
 object ReceiptParser {
 
+    private const val TESSDATA_ASSET_DIR = "tessdata"
+    private const val TESS_LANGUAGES = "deu+eng"
+    private val requiredLanguages = listOf("deu", "eng")
+
+    private const val MAX_OCR_EDGE_PX = 2048
+
+    /** Runs offline Tesseract OCR (tess-two, Apache-2.0) on the photo at [uri]. */
     suspend fun recognizeTextFromUri(context: Context, uri: Uri): Result<String> =
-        suspendCancellableCoroutine { cont ->
-            var recognizer: com.google.mlkit.vision.text.TextRecognizer? = null
-            cont.invokeOnCancellation { runCatching { recognizer?.close() } }
+        withContext(Dispatchers.IO) {
+            var api: TessBaseAPI? = null
+            var bitmap: Bitmap? = null
             try {
-                val image = InputImage.fromFilePath(context, uri)
-                recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
-                recognizer!!.process(image)
-                    .addOnSuccessListener { visionText ->
-                        runCatching { recognizer?.close() }
-                        if (cont.isActive) cont.resume(Result.success(visionText.text))
-                    }
-                    .addOnFailureListener { e ->
-                        runCatching { recognizer?.close() }
-                        if (cont.isActive) cont.resume(Result.failure(e))
-                    }
-            } catch (e: Exception) {
-                runCatching { recognizer?.close() }
-                if (cont.isActive) cont.resume(Result.failure(e))
+                val tessDataDir = ensureTrainedData(context)
+                api = TessBaseAPI()
+                if (!api.init(tessDataDir.absolutePath, TESS_LANGUAGES, TessBaseAPI.OEM_TESSERACT_ONLY)) {
+                    return@withContext Result.failure(
+                        IllegalStateException("Tesseract-Initialisierung fehlgeschlagen (tessdata: ${tessDataDir.absolutePath})")
+                    )
+                }
+                // PSM 6: assume a single uniform block of text (typical for receipts).
+                api.setPageSegMode(TessBaseAPI.PageSegMode.PSM_SINGLE_BLOCK)
+                val stream = context.contentResolver.openInputStream(uri)
+                    ?: return@withContext Result.failure(IllegalArgumentException("Foto konnte nicht gelesen werden"))
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                stream.use { BitmapFactory.decodeStream(it, null, bounds) }
+                val longest = maxOf(bounds.outWidth, bounds.outHeight)
+                if (longest <= 0) {
+                    return@withContext Result.failure(IllegalArgumentException("Foto ist kein gültiges Bild"))
+                }
+                val sampleSize = maxOf(1, (longest + MAX_OCR_EDGE_PX - 1) / MAX_OCR_EDGE_PX)
+                val options = BitmapFactory.Options().apply { this.inSampleSize = sampleSize }
+                bitmap = context.contentResolver.openInputStream(uri)?.use {
+                    BitmapFactory.decodeStream(it, null, options)
+                } ?: return@withContext Result.failure(IllegalArgumentException("Foto konnte nicht gelesen werden"))
+                api.setImage(bitmap)
+                val text = api.getUTF8Text().orEmpty().trim()
+                Result.success(text)
+            } catch (_: LinkageError) {
+                Result.failure(IllegalStateException("OCR-Bibliothek konnte auf diesem Gerät nicht geladen werden"))
+            } catch (_: OutOfMemoryError) {
+                Result.failure(IllegalStateException("Foto ist zu groß für die Texterkennung"))
+            } catch (e: Throwable) {
+                // Native tess-two failures (UnsatisfiedLinkError, native crashes surfaced as
+                // RuntimeException/Error) must not crash the app.
+                Result.failure(IllegalStateException("Texterkennung fehlgeschlagen: ${e.message ?: "unbekannter Fehler"}"))
+            } finally {
+                try {
+                    api?.end()
+                } catch (_: Throwable) {
+                    // Ignore native teardown errors.
+                }
+                bitmap?.recycle()
             }
         }
+
+    /** Copies bundled tessdata_fast traineddata from assets into app-private files/tessdata/. */
+    @Synchronized
+    private fun ensureTrainedData(context: Context): File {
+        val dir = File(context.filesDir, TESSDATA_ASSET_DIR)
+        if (!dir.exists() && !dir.mkdirs()) {
+            throw IllegalStateException("tessdata-Verzeichnis konnte nicht erstellt werden")
+        }
+        requiredLanguages.forEach { lang ->
+            val target = File(dir, "$lang.traineddata")
+            if (!target.exists() || target.length() == 0L) {
+                val expected: Long
+                val temp = File(dir, "${lang}.traineddata.${UUID.randomUUID()}.tmp")
+                try {
+                    context.assets.open("$TESSDATA_ASSET_DIR/$lang.traineddata").use { input ->
+                        FileOutputStream(temp).use { output ->
+                            expected = input.copyTo(output)
+                        }
+                    }
+                    if (expected <= 0L || temp.length() != expected) {
+                        throw IllegalStateException("Sprachdaten $lang konnten nicht vollständig kopiert werden")
+                    }
+                    if (!temp.renameTo(target)) {
+                        if (target.exists() && target.length() == expected) {
+                            temp.delete()
+                        } else {
+                            throw IllegalStateException("Sprachdaten $lang konnten nicht installiert werden")
+                        }
+                    }
+                } finally {
+                    if (temp.exists()) temp.delete()
+                }
+                // Verify the final installed file length as well (covers concurrent replace).
+                if (target.length() <= 0L) {
+                    throw IllegalStateException("Sprachdaten $lang sind unvollständig")
+                }
+            }
+        }
+        return dir
+    }
 
     fun parseReceiptText(rawText: String): Receipt {
         val lines = rawText.lines()

@@ -45,14 +45,20 @@ All AndroidX / Jetpack Compose artifacts are Apache-2.0 (as declared in their pu
 | Core KTX (`androidx.core:core-ktx`) | `1.15.0` | Apache-2.0 | https://developer.android.com/jetpack/androidx/releases/core |
 | CameraX (`camera-core`, `camera-camera2`, `camera-lifecycle`, `camera-view`) | `1.4.1` | Apache-2.0 *(see note)* | https://developer.android.com/media/camera/camerax |
 | OkHttp (`com.squareup.okhttp3:okhttp`) | `4.12.0` | Apache-2.0 | https://github.com/square/okhttp |
-| ML Kit Barcode Scanning (`com.google.mlkit:barcode-scanning`) | `17.3.0` | ML Kit Terms of Service | https://developers.google.com/ml-kit/vision/barcode-scanning |
-| ML Kit Text Recognition (`com.google.mlkit:text-recognition`) | `16.0.1` | ML Kit Terms of Service | https://developers.google.com/ml-kit/vision/text-recognition/v2 |
+| ZXing Core (`com.google.zxing:core`) | `3.5.3` | Apache-2.0 | https://github.com/zxing/zxing |
+| tess-two (`com.rmtheis:tess-two`) | `9.1.0` | Apache-2.0 | https://github.com/rmtheis/tess-two |
+
+Bundled OCR training data under `android/app/src/main/assets/tessdata/`:
+
+| Asset | Source | License | Project |
+| --- | --- | --- | --- |
+| `deu.traineddata`, `eng.traineddata` | `tessdata_fast` (German + English LSTM models) | Apache-2.0 | https://github.com/tesseract-ocr/tessdata_fast |
 
 Notes:
 - CameraX POMs additionally declare a **BSD License** for bundled `libyuv` components
   (https://chromium.googlesource.com/libyuv/libyuv/).
-- ML Kit dependencies declare "ML Kit Terms of Service" (https://developers.google.com/ml-kit/terms)
-  in their published POMs rather than a single OSI license identifier.
+- Tesseract OCR engine bundled in `tess-two` and its `tessdata_fast` models are Apache-2.0;
+  all barcode and OCR processing runs fully offline with no Google Play Services dependency.
 
 ## Web PWA
 
@@ -70,7 +76,7 @@ JavaScript and font files are vendored locally under `web/vendor/` and `web/font
 ## Shout-outs
 
 Huge thanks to the maintainers and contributors of FastAPI, Uvicorn, Pydantic, Starlette,
-httpx, pytest, yt-dlp, Kotlin, Jetpack Compose, Material 3, CameraX, ML Kit, Navigation,
+httpx, pytest, yt-dlp, Kotlin, Jetpack Compose, Material 3, CameraX, ZXing, tess-two, Tesseract, Navigation,
 Lifecycle, OkHttp, html5-qrcode, qrcode-generator, Inter, Plus Jakarta Sans, and the wider
 open-source Android, Python, and web communities. Your work makes self-hosted projects like
 FridgeTrack possible — and thanks to Open Food Facts, Open Beauty Facts, and Open Products Facts

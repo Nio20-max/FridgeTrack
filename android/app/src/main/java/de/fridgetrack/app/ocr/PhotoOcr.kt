@@ -7,7 +7,7 @@ import androidx.core.content.FileProvider
 import java.io.File
 
 /**
- * Shared helpers for full-resolution camera capture and ML Kit text recognition.
+ * Shared helpers for full-resolution camera capture and offline Tesseract text recognition.
  */
 object PhotoOcr {
     private const val MAX_PHOTO_AGE_MS = 24L * 60L * 60L * 1000L
@@ -54,7 +54,7 @@ object PhotoOcr {
     fun hasCameraPermission(context: Context): Boolean =
         context.checkSelfPermission(android.Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
 
-    /** Runs ML Kit text recognition on the full-resolution photo at [uri]. */
+    /** Runs offline Tesseract text recognition on the full-resolution photo at [uri]. */
     suspend fun recognizeText(context: Context, uri: Uri): Result<String> =
         ReceiptParser.recognizeTextFromUri(context, uri)
 }

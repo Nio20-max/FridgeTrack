@@ -43,6 +43,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import de.fridgetrack.app.model.ShoppingItem
+import de.fridgetrack.app.ui.components.ConfirmDialog
 import de.fridgetrack.app.ui.components.EditorialCard
 import de.fridgetrack.app.ui.components.EmptyStateCard
 import de.fridgetrack.app.ui.theme.FridgeColors
@@ -58,6 +59,7 @@ fun EinkaufScreen(
     modifier: Modifier = Modifier
 ) {
     var quickAddText by remember { mutableStateOf("") }
+    var pendingDelete by remember { mutableStateOf<ShoppingItem?>(null) }
     val checkedCount = shoppingList.count { it.checked }
 
     LazyColumn(
@@ -190,7 +192,7 @@ fun EinkaufScreen(
                                 )
                             }
                         }
-                        IconButton(onClick = { onRemoveItem(item.id) }) {
+                        IconButton(onClick = { pendingDelete = item }) {
                             Icon(
                                 Icons.Default.DeleteOutline,
                                 contentDescription = "Entfernen",
@@ -201,5 +203,18 @@ fun EinkaufScreen(
                 }
             }
         }
+    }
+
+    val target = pendingDelete
+    if (target != null) {
+        ConfirmDialog(
+            title = "Artikel entfernen?",
+            message = "„${target.name}“ wird von der Einkaufsliste gelöscht.",
+            onConfirm = {
+                onRemoveItem(target.id)
+                pendingDelete = null
+            },
+            onDismiss = { pendingDelete = null }
+        )
     }
 }

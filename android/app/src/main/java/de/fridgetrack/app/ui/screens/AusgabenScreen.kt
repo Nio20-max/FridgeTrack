@@ -85,7 +85,7 @@ fun AusgabenScreen(
 
     fun runOcr(uri: Uri) {
         ocrLoading = true
-        ocrStatus = "ML Kit OCR analysiert Bon…"
+        ocrStatus = "Lokale OCR analysiert Bon…"
         scope.launch {
             val result = PhotoOcr.recognizeText(context, uri)
             ocrLoading = false
@@ -235,7 +235,7 @@ fun AusgabenScreen(
                         color = FridgeColors.TealFresh
                     )
                     Text(
-                        text = ocrStatus ?: "ML Kit OCR analysiert Bon…",
+                        text = ocrStatus ?: "Lokale OCR analysiert Bon…",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

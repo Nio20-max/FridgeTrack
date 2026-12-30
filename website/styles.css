@@ -489,3 +489,18 @@ code {
   html { scroll-behavior: auto; }
   * { transition: none !important; }
 }
+
+/* ==================== Legal pages (datenschutz.html / impressum.html) ==================== */
+.legal-page { max-width: 860px; }
+.legal-page > h1 { font-size: clamp(1.9rem, 4vw, 2.6rem); font-weight: 800; margin: var(--s3) 0 var(--s3); }
+.legal-page section { margin-top: var(--s8); padding-top: var(--s5); border-top: 1px solid var(--border); }
+.legal-page h2 { font-size: 1.35rem; font-weight: 800; margin: 0 0 var(--s4); }
+.legal-page h3 { font-size: 1.08rem; font-weight: 700; margin: var(--s6) 0 var(--s2); }
+.legal-page p, .legal-page li { margin: 0 0 var(--s3); line-height: 1.7; }
+.legal-page ul { padding-left: var(--s6); }
+.legal-page table { width: 100%; border-collapse: collapse; margin: var(--s4) 0; font-size: 0.94rem; }
+.legal-page th, .legal-page td { text-align: left; vertical-align: top; padding: var(--s3); border: 1px solid var(--border); }
+.legal-page th { background: var(--surface-subtle); color: var(--ink); font-weight: 700; }
+.legal-page .callout { margin-bottom: var(--s6); }
+.legal-page .legal-nav { display: flex; flex-wrap: wrap; gap: var(--s4); margin-top: var(--s8); padding-top: var(--s4); border-top: 1px solid var(--border); font-weight: 600; }
+.legal-page a { color: var(--teal); }

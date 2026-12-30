@@ -1,17 +1,20 @@
 # FridgeTrack Hosted Tier — Design & Blockers (2026-12-30)
 
-Status (2026-12-30): **IN PROGRESS — NOT YET PUBLICLY EXPOSED.** The intended
-standard public domain is **`https://fridgetrack.duckdns.org`**, which already
-resolves to `vps_big` (`185.182.8.53`), but the public nginx vhost is drafted
-only and **intentionally held back** from deployment. GitHub Pages
+Status (2026-12-30): **LIVE — two-instance topology deployed on `vps_big`.**
+The public accounts instance at **`https://fridgetrack.duckdns.org`** (PR #403/#404)
+is deployed with `FRIDGETRACK_AUTH_MODE=accounts`, a Let's Encrypt TLS
+certificate, and a **separate DB**; nginx serves the legal pages at
+`/datenschutz.html` and `/impressum.html` (currently **drafts pending nio's
+operator facts** — see [docs/PRIVACY.md](PRIVACY.md)). The existing private
+single-user instance remains **WG-only** at
+`https://fridge.agents.nikolai-linschmann.de` with
+`FRIDGETRACK_AUTH_MODE=off` and nio's real data, untouched. GitHub Pages
 (`https://nio20-max.github.io/FridgeTrack/`) is **optional**, not the primary
-domain; `pages.yml` exists but Pages has not been enabled. Optional `accounts`
-mode is implemented in code but **NOT yet enabled** on the deployed single-user
-DB (`FRIDGETRACK_AUTH_MODE` unset → `off`, containing nio's real data). Section
-8 lists decisions and section 10 lists the exact remaining audit blockers.
+domain; `pages.yml` exists but Pages has not been enabled. Section 8 lists
+decisions and section 10 lists the remaining audit/ops items.
 
-**Target deployment topology (two separate instances on `vps_big`):** the
-existing single-user DB containing real data stays **WG-only** at
+**Deployed topology (two separate instances on `vps_big`):** the existing
+single-user DB containing real data stays **WG-only** at
 `https://fridge.agents.nikolai-linschmann.de` with
 `FRIDGETRACK_AUTH_MODE=off`; a **brand-new, separate DB** serves the public
 hosted tier at `https://fridgetrack.duckdns.org` with
@@ -30,9 +33,10 @@ domain pointing at `vps_big`):
 Self-hosted FridgeTrack is unchanged: FastAPI serves `web/` directly at `/`,
 no login, `FRIDGETRACK_AUTH_MODE=off` (the default). The deployed `vps_big`
 service (`fridgetrack.service`, `127.0.0.1:8790`, `/var/lib/fridgetrack/fridgetrack.db`)
-currently runs in this single-user `off` mode; the WG-only vhost
-`https://fridge.agents.nikolai-linschmann.de` remains the only deployed entry
-point.
+continues to run in this single-user `off` mode behind the WG-only vhost
+`https://fridge.agents.nikolai-linschmann.de`; the public accounts instance
+runs on its own port with its own data directory behind
+`https://fridgetrack.duckdns.org`.
 
 ---
 
@@ -611,24 +615,23 @@ restricted to loopback Hosts; public deployment requires
       `FRIDGETRACK_AUTH_MODE` (`off` | `token` | `accounts`),
       `FRIDGETRACK_DATA_DIR` + `FRIDGETRACK_DB_PATH` documented in README and
       this doc; public `/api/app/latest.apk` verified leak-free in accounts mode.
-- [ ] **Deploy TWO separate instances on `vps_big`:** keep the existing
-      single-user `/var/lib/fridgetrack/fridgetrack.db` (real nio data) WG-only
-      at `fridge.agents.nikolai-linschmann.de` with
-      `FRIDGETRACK_AUTH_MODE=off` (never expose or migrate it), and start a
-      second backend with a **new separate DB** (`FRIDGETRACK_DATA_DIR` /
-      `FRIDGETRACK_DB_PATH`) on a separate port with
-      `FRIDGETRACK_AUTH_MODE=accounts` and exact HTTPS
-      `FRIDGETRACK_AUTH_ORIGIN` for `fridgetrack.duckdns.org`. This is the
-      primary remaining deployment blocker.
-- [ ] **Deploy the hardened backend + public `fridgetrack.duckdns.org` vhost**
-      from `Nio/infra` (PR #399 merged as `75480f1` but public vhost left off;
-      port the remaining PR #3 security fixes too) with `forceSSL`, `enableACME`,
-      rate-limit/security headers, no WG-only ACL and no Authelia on `/api/*`,
-      keeping `fridge.agents.nikolai-linschmann.de` WG-only.
-- [ ] **Verify public TLS/edge end-to-end:** ACME cert for
+- [x] **Deploy TWO separate instances on `vps_big`:** the existing single-user
+      `/var/lib/fridgetrack/fridgetrack.db` (real nio data) remains WG-only at
+      `fridge.agents.nikolai-linschmann.de` with
+      `FRIDGETRACK_AUTH_MODE=off`; a second backend with a **new separate DB**
+      (`FRIDGETRACK_DATA_DIR` / `FRIDGETRACK_DB_PATH`) on a separate port runs
+      `FRIDGETRACK_AUTH_MODE=accounts` with exact HTTPS
+      `FRIDGETRACK_AUTH_ORIGIN` for `fridgetrack.duckdns.org` (PR #403/#404).
+- [x] **Deploy the hardened backend + public `fridgetrack.duckdns.org` vhost**
+      from `Nio/infra` (PR #399 merged as `75480f1`, public vhost added in
+      PR #403/#404) with `forceSSL`, `enableACME`, rate-limit/security headers,
+      no WG-only ACL and no Authelia on `/api/*`, keeping
+      `fridge.agents.nikolai-linschmann.de` WG-only.
+- [x] **Verify public TLS/edge end-to-end:** ACME/Let's Encrypt cert for
       `fridgetrack.duckdns.org`, port 80/443 reachability, public 200 on the
-      intended UI/API and public 403 on any WG-only host, HSTS, exact-origin CORS
-      and `OPTIONS` preflight.
+      intended UI/API (including `/datenschutz.html` and `/impressum.html`) and
+      public 403 on any WG-only host, HSTS, exact-origin CORS and `OPTIONS`
+      preflight.
 - [ ] **Per-IP / per-account quotas and abuse limits** on auth, recipe imports,
       OCR, and barcode lookups; reverse-proxy request size limits; disk quotas
       and upload caps (section 6 proposals are not implemented).
@@ -637,8 +640,12 @@ restricted to loopback Hosts; public deployment requires
       document retention and account deletion.
 - [ ] **Monitoring:** alert on 5xx, ACME renewal failures, disk usage, abnormal
       auth/import rates; coord-gated deploy for all `vps_big` changes.
-- [ ] **Privacy notice / legal:** publish what data the API stores, retention and
-      deletion policy; Pages usage policy forbids commercial SaaS and sensitive
+- [ ] **Privacy notice / legal:** static legal pages (`/datenschutz.html`,
+      `/impressum.html`, `web/` + `website/`) describe stored data, retention and
+      deletion policy but are **drafts pending nio's operator facts** (placeholders
+      in `[NIO ...]` / `[...]` form — see `docs/PRIVACY.md`); replace all
+      placeholders and remove the „Entwurf“ banner before treating them as
+      legally binding. Pages usage policy forbids commercial SaaS and sensitive
       transactions if Pages is enabled.
 
 ### Optional GitHub Pages UI
@@ -660,15 +667,19 @@ restricted to loopback Hosts; public deployment requires
 - [x] **Conditional Android login:** LoginScreen only in `accounts` mode;
       no login screen shown in off/no-auth mode (18 screens/dialogs walked on
       emulator, `crashed: false`).
-- [ ] **Release signing config** (no signed Release APK yet) and a GitHub
-      Release containing the signed APK + `sha256:` digest so the in-app updater
-      can actually work.
-- [ ] **F-Droid / IzzyOnDroid metadata & build compliance:** fastlane/metadata,
-      `usesCleartextTraffic=true` and `REQUEST_INSTALL_PACKAGES` cleanup,
-      ML Kit Play Services / `NonFreeDep`/`NonFreeAssets` decision, version tag
-      vs. `versionCode` mismatch (`v2.4.0` vs `versionCode 5`), and reproducible
-      build for `Binaries` + `AllowedAPKSigningKeys`. Path: IzzyOnDroid first
-      (developer-signed APK compatible with the in-app updater), then F-Droid main.
+- [x] **Release signing config** and `.github/workflows/release.yml` producing a
+      signed Release APK + `sha256sums.txt` / `sha256:` digest for the in-app
+      updater; reproducible signed release verified (two clean builds with
+      identical SHA-256 `77a62b6f...`).
+- [x] **FOSS / no proprietary dependencies:** Google ML Kit / Play Services
+      removed in favour of Apache-2.0 ZXing core 3.5.3 + tess-two 9.1.0 with
+      bundled `tessdata_fast` deu/eng models; no `NonFreeDep`/`NonFreeAssets`.
+- [ ] **F-Droid / IzzyOnDroid submission:** fastlane/metadata and
+      `metadata/de.fridgetrack.app.yml` prepared, `usesCleartextTraffic=true` and
+      `REQUEST_INSTALL_PACKAGES` cleanup, reproducible build for `Binaries` +
+      `AllowedAPKSigningKeys`, and matching version tag / `versionCode`. Path:
+      IzzyOnDroid first (developer-signed APK compatible with the in-app updater),
+      then F-Droid main.
 - [x] **Android transport/credential hardening** from the website/Android audit:
       credentials are never attached to third-party origins, absolute `login_endpoint`
       and APK downloads require HTTPS, and LAN cleartext is gated by the user opt-in

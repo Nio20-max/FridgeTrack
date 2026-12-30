@@ -29,4 +29,11 @@
     <string name="settings_test_unauthorized">HTTP 401: Zugangsdaten / API-Token abgelehnt.</string>
     <string name="settings_test_http_error">HTTP %1$d: %2$s</string>
     <string name="settings_test_network_error">Verbindung fehlgeschlagen: %1$s</string>
+
+    <!-- Legal links (hosted tier) -->
+    <string name="legal_privacy_label">Datenschutz</string>
+    <string name="legal_imprint_label">Impressum</string>
+    <string name="legal_privacy_url">https://fridgetrack.duckdns.org/datenschutz.html</string>
+    <string name="legal_imprint_url">https://fridgetrack.duckdns.org/impressum.html</string>
+    <string name="legal_self_hosted_note">Bei selbst gehostetem Betrieb bist du selbst Verantwortlicher für deine Daten; die unten verlinkten Angaben gelten für den gehosteten Tarif.</string>
 </resources>

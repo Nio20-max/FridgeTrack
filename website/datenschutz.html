@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#121417">
+  <meta name="description" content="Datenschutzerklärung von FridgeTrack gemäß DSGVO (Art. 13) und § 25 Abs. 2 Nr. 2 TDDDG.">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'">
+  <title>Datenschutzerklärung — FridgeTrack</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230f766e'/%3E%3Crect x='18' y='10' width='28' height='44' rx='5' fill='none' stroke='%23fff' stroke-width='4'/%3E%3Cline x1='18' y1='28' x2='46' y2='28' stroke='%23fff' stroke-width='3'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Zum Inhalt springen</a>
+
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="./index.html" aria-label="FridgeTrack — zur Startseite">
+        <span class="brand-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="5" y="2" width="14" height="20" rx="3"/><line x1="5" y1="9" x2="19" y2="9"/>
+            <line x1="8" y1="5" x2="8" y2="7"/><line x1="8" y1="12" x2="8" y2="16"/>
+          </svg>
+        </span>
+        <span class="brand-text"><span class="brand-title">FridgeTrack</span><span class="brand-sub">Küche &amp; Vorrat</span></span>
+      </a>
+      <nav class="site-nav" aria-label="Rechtliche Seiten">
+        <a href="./impressum.html">Impressum</a>
+        <a href="./index.html">Zur Startseite</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main" class="section">
+    <div class="container legal-page">
+      <div class="callout callout-warn" role="note">
+        <strong>Entwurf – Angaben vor Veröffentlichung ergänzen.</strong>
+        Die mit <code>[NIO …]</code> und <code>[...]</code> gekennzeichneten Felder sind Platzhalter für rechtliche bzw. betriebliche Angaben des Betreibers und müssen vor dem Livegang durch geprüfte Tatsachen ersetzt werden.
+      </div>
+
+      <p class="eyebrow">Datenschutz</p>
+      <h1>Datenschutzerklärung</h1>
+      <p class="muted-text">Stand: 30. Dezember 2026 · Informationen nach Art. 13 DSGVO und § 25 Abs. 2 Nr. 2 TDDDG für den kostenlosen, nicht-kommerziellen gehosteten Tarif von FridgeTrack (<code>https://fridgetrack.duckdns.org</code>).</p>
+
+      <section aria-labelledby="ds-geltung">
+        <h2 id="ds-geltung">1. Geltungsbereich: Gehosteter Tarif vs. Selbst-Hosting</h2>
+        <p>Diese Datenschutzerklärung gilt <strong>ausschließlich</strong> für den optionalen gehosteten Konten-Tarif (<code>FRIDGETRACK_AUTH_MODE=accounts</code>), den der unten genannte Anbieter betreibt.</p>
+        <div class="callout callout-fresh">
+          <strong>Selbst gehosteter Betrieb (Modus „off“, Standard):</strong> Wenn du FridgeTrack selbst hostest, bist <strong>du</strong> Verantwortlicher im Sinne von Art. 4 Nr. 7 DSGVO. Es werden <strong>keine</strong> Daten an den Betreiber gesendet — kein Telemetrie-Ping, keine Kontodaten, keine Nutzungsstatistik, keine Lizenzprüfung. Vorrat, Rezepte, Einkaufslisten, Bons und Essenspläne verbleiben ausschließlich auf deinem eigenen Server bzw. Gerät. <strong>Diese Datenschutzerklärung gilt für Selbst-Hosting nicht.</strong>
+        </div>
+        <p>Externe Dienste (Barcode-Lookups bei Open Food Facts / Open Beauty Facts / Open Products Facts, optionaler Rezept-URL-/Instagram-Import, optionaler GitHub-Releases-Update-Check) werden nur auf deine ausdrückliche Aktion hin kontaktiert und im Selbst-Hosting direkt von deinem eigenen Backend — nicht über den Betreiber.</p>
+      </section>
+
+      <section aria-labelledby="ds-verantwortlicher">
+        <h2 id="ds-verantwortlicher">2. Verantwortlicher und Datenschutzbeauftragter</h2>
+        <p>Verantwortlicher für die Datenverarbeitung im gehosteten Tarif (Art. 4 Nr. 7 DSGVO):</p>
+        <p>[NIO LEGAL NAME]<br>[STREET, POSTAL CODE, CITY, GERMANY]<br>E-Mail: <a href="mailto:[PRIVACY EMAIL]">[PRIVACY EMAIL]</a><br>Telefon (freiwillig): [PHONE OPTIONAL]</p>
+        <p>Ein Datenschutzbeauftragter ist nicht benannt; Anfragen richte bitte an [PRIVACY EMAIL].</p>
+      </section>
+
+      <section aria-labelledby="ds-daten">
+        <h2 id="ds-daten">3. Welche Daten verarbeitet werden</h2>
+
+        <h3 id="ds-konto">3.1 Kontodaten und Authentifizierung</h3>
+        <p>Die zentrale SQLite-Datenbank enthält ausschließlich die Tabellen <code>users</code> und <code>sessions</code>:</p>
+        <ul>
+          <li><code>users</code>: <code>id</code> (zufällige Kennung), <code>username</code> (3–32 Zeichen, auf Kleinbuchstaben normalisiert), <code>password_hash</code> (ausschließlich ein <strong>scrypt</strong>-Hash mit <code>N=2**16, r=8, p=1</code>, 16 Byte Salt, 32 Byte Ableitung; das Klartext-Passwort wird nie gespeichert, geloggt oder zurückgesendet), <code>created_at</code>.</li>
+          <li><code>sessions</code>: <code>token_hash</code> (SHA-256-Hash eines zufälligen 256-Bit-Bearer-Tokens; das Klartext-Token liegt nie auf dem Server), <code>user_id</code>, <code>expires_at</code> (Standard-TTL <strong>86.400 Sekunden = 24 Stunden</strong>).</li>
+        </ul>
+        <p><strong>Es wird keine E-Mail-Adresse erhoben</strong>, kein Name, keine Telefonnummer, kein Geburtsdatum. Es werden <strong>keine E-Mails versendet</strong>; ein Passwort-Reset ist daher nicht möglich. Die Authentifizierung erfolgt ausschließlich über Bearer-Tokens im <code>Authorization</code>-Header — <strong>keine Session-Cookies</strong>, kein Token in URLs.</p>
+
+        <h3 id="ds-appdaten">3.2 Deine App-Daten</h3>
+        <p>Für jedes Konto existiert eine getrennte SQLite-Datenbank <code>&lt;data_dir&gt;/users/&lt;user_id&gt;/fridgetrack.db</code> mit:</p>
+        <ul>
+          <li>Vorrats-/Kühlschrankartikeln (Mengen, Mindestbestände, Favoriten, Ablaufdaten),</li>
+          <li>Rezepten (inkl. importierter Rezepttexte und Bild-URLs), Essensplan und Einkaufsliste,</li>
+          <li>Kassenbons und Ausgaben (Beträge, Kategorien, Datum, ggf. hochgeladene Bon-Fotos),</li>
+          <li>lokal zwischengespeicherten Produktinformationen aus Barcode-Lookups.</li>
+        </ul>
+
+        <h3 id="ds-serverlogs">3.3 Server- und Zugriffsprotokolle</h3>
+        <p>Der Reverse-Proxy (nginx) protokolliert zur Fehlerdiagnose, Ratenbegrenzung und Missbrauchsabwehr vorübergehend IP-Adresse, Zeitstempel, angeforderten Pfad und HTTP-Statuscode. Passwörter und Token-Inhalte werden nicht protokolliert. Aufbewahrung der nginx-Logs: <strong>[NGINX LOG RETENTION]</strong>. Aufbewahrung von Sicherheits- und Datenbank-Backups: <strong>[BACKUP RETENTION]</strong> (Backups können gelöschte Daten bis zum nächsten Rotationszyklus enthalten; best-effort, ohne Garantie).</p>
+
+        <h3 id="ds-endgeraet">3.4 Speicherung auf deinem Endgerät (§ 25 Abs. 2 Nr. 2 TDDDG)</h3>
+        <p>FridgeTrack verwendet <strong>keine Tracking-, Analyse- oder Werbe-Cookies</strong> und keine sonstigen Einträge, die nicht für die Bereitstellung des ausdrücklich gewünschten Dienstes unbedingt erforderlich sind. Alle nachfolgenden Speichervorgänge sind <strong>streng notwendig im Sinne von § 25 Abs. 2 Nr. 2 TDDDG</strong> und bedürfen daher keiner Einwilligung:</p>
+        <ul>
+          <li><strong>Web-PWA (<code>web/app.js</code>):</strong> <code>localStorage</code> speichert <code>fridgetrack_theme</code> (gewähltes Farbschema) und <code>fridgetrack_scan_history</code> (Scan-Verlauf, auf maximal 30 Einträge begrenzt). <code>sessionStorage</code> speichert <code>fridgetrack.app.access_token</code> (Bearer-Token für die laufende Sitzung; gelöscht beim Logout bzw. beim Schließen des Tabs).</li>
+          <li><strong>Android-App:</strong> Das API-/Session-Token wird verschlüsselt in <code>SharedPreferences</code> unter dem Schlüssel <code>api_token_encrypted</code> gespeichert; der Schlüssel liegt im <strong>Android Keystore</strong> (AES-GCM).</li>
+          <li><strong>Statische Landing Page (<code>website/app.js</code>):</strong> Das Token für den gehosteten Dienst wird <strong>ausschließlich im Arbeitsspeicher des aktuellen Tabs</strong> gehalten und weder in <code>localStorage</code> noch in <code>sessionStorage</code> geschrieben; beim Verlassen der Seite oder Logout ist es weg.</li>
+        </ul>
+        <p>Du kannst diese lokalen Daten jederzeit über die Browser- bzw. Geräteeinstellungen löschen; das Logout in der App entfernt das Token zusätzlich aktiv.</p>
+      </section>
+
+      <section aria-labelledby="ds-rechtsgrundlage">
+        <h2 id="ds-rechtsgrundlage">4. Rechtsgrundlagen der Verarbeitung (Art. 6 Abs. 1 DSGVO)</h2>
+        <table>
+          <thead><tr><th scope="col">Verarbeitung</th><th scope="col">Rechtsgrundlage</th></tr></thead>
+          <tbody>
+            <tr><td>Kontoregistrierung, Anmeldung, Sitzungsverwaltung, Speicherung und Bereitstellung deiner Vorrats-, Rezept-, Essensplan-, Einkaufs- und Ausgabendaten, Kontolöschung</td><td><strong>Art. 6 Abs. 1 lit. b DSGVO</strong> (Erfüllung des Vertrags / Durchführung vorvertraglicher Maßnahmen auf deine Anfrage)</td></tr>
+            <tr><td>nginx-Zugriffsprotokolle, Ratenbegrenzung (Rate Limiting), Missbrauchs- und Angriffsabwehr, Fehlerdiagnose</td><td><strong>Art. 6 Abs. 1 lit. f DSGVO</strong> (berechtigtes Interesse: Gewährleistung der Verfügbarkeit, Integrität und Sicherheit des Dienstes sowie Schutz vor Missbrauch und unbefugten Zugriffen)</td></tr>
+            <tr><td>Notwendige lokale Speicherung auf dem Endgerät (Token, Theme, Scan-Verlauf)</td><td><strong>§ 25 Abs. 2 Nr. 2 TDDDG</strong> in Verbindung mit Art. 6 Abs. 1 lit. b bzw. lit. f DSGVO</td></tr>
+          </tbody>
+        </table>
+        <p>Du hast das Recht, aus Gründen, die sich aus deiner besonderen Situation ergeben, gegen die Verarbeitung auf Grundlage von Art. 6 Abs. 1 lit. f DSGVO Widerspruch einzulegen (Art. 21 DSGVO).</p>
+        <p><strong>Keine automatisierte Entscheidungsfindung:</strong> Es findet <strong>kein Profiling</strong> und <strong>keine automatisierte Entscheidung einschließlich Profiling nach Art. 22 DSGVO</strong> statt. Es gibt keine Analyse, kein Werbe-Tracking, keine Third-Party-Tracker, keine Pixel und keine Weitergabe oder Verkauf deiner Daten zu Werbezwecken.</p>
+      </section>
+
+      <section aria-labelledby="ds-empfaenger">
+        <h2 id="ds-empfaenger">5. Empfänger und Drittanbieter</h2>
+        <p>Eine Weitergabe deiner Kontodaten an Dritte erfolgt nicht, außer an die nachfolgend genannten Infrastruktur-Anbieter, soweit diese für den Betrieb des gehosteten Tarifs technisch erforderlich sind:</p>
+        <ul>
+          <li><strong>Contabo (EU, Server <code>vps_big</code>):</strong> Hosting des Backends und der Datenbanken. Verantwortliche Rechtsentität und Anschrift: <strong>[CONTABO LEGAL ENTITY + ADDRESS]</strong>. Aufbewahrung der Daten erfolgt in der EU; eine Datenverarbeitung im Auftrag erfolgt auf Grundlage von Art. 28 DSGVO.</li>
+          <li><strong>DuckDNS (USA / AWS):</strong> Dynamischer DNS-Dienst für <code>fridgetrack.duckdns.org</code>. Dabei werden Verbindungs-/IP-Daten durch DuckDNS protokolliert. Konto-E-Mail: <strong>[DUCKDNS ACCOUNT EMAIL]</strong>.</li>
+          <li><strong>Let's Encrypt / Internet Security Research Group (ISRG, USA):</strong> Ausstellung und Erneuerung des TLS-Zertifikats über das ACME-Protokoll; dabei werden IP-Adressen und Anfrageprotokolle durch die Zertifizierungsstelle verarbeitet.</li>
+        </ul>
+        <p><strong>Nur auf deine ausdrückliche Aktion hin</strong> werden externe Inhalte abgerufen: Barcode-Lookups bei Open Food Facts / Open Beauty Facts / Open Products Facts sowie — falls aktiviert — der Rezept-URL-/Instagram-Import. Dabei wird die Anfrage von deinem Backend an den jeweiligen Dienst gesendet; die von dir eingegebenen Suchbegriffe bzw. URLs und deine IP-Adresse sind für den jeweiligen Anbieter sichtbar. Die statische Oberfläche lädt keine externen Skripte, Fonts oder Bilder (keine CDN-Requests, strenge CSP).</p>
+
+        <h3 id="ds-drittland">5.1 Übermittlung in Drittländer (Art. 44 ff. DSGVO)</h3>
+        <p>DuckDNS und Let's Encrypt / ISRG haben ihren Sitz in den USA. Eine Übermittlung personenbezogener Daten in diese Drittländer kann daher nicht ausgeschlossen werden. Rechtsgrundlage bzw. Übermittlungsmechanismus: <strong>[EU-US TRANSFER MECHANISM]</strong> (z. B. Angaben zu Angemessenheitsbeschluss nach Art. 45 DSGVO, EU-US Data Privacy Framework oder Standardvertragsklauseln nach Art. 46 Abs. 2 lit. c DSGVO, einschließlich Hinweis auf die Möglichkeit einer Kopie der Garantien). Weitere Informationen erhältst du unter [PRIVACY EMAIL].</p>
+      </section>
+
+      <section aria-labelledby="ds-speicherdauer">
+        <h2 id="ds-speicherdauer">6. Speicherdauer und Löschung</h2>
+        <ul>
+          <li><strong>Sitzungen:</strong> Standard-TTL 86.400 Sekunden (24 Stunden); abgelaufene Sessions werden bereinigt.</li>
+          <li><strong>Logout:</strong> <code>POST /api/auth/logout</code> löscht nur die aktuelle Session; <code>DELETE /api/auth/sessions</code> widerruft alle Sessions aller Geräte.</li>
+          <li><strong>Kontolöschung (sofort):</strong> <code>DELETE /api/auth/me</code> mit deinem Bearer-Token löscht in einer Transaktion alle Sessions und den <code>users</code>-Eintrag und entfernt anschließend <code>&lt;data_dir&gt;/users/&lt;user_id&gt;/fridgetrack.db</code> einschließlich <code>-wal</code>/<code>-shm</code>/<code>-journal</code>-Sidecars. Alle alten Tokens werden sofort ungültig (HTTP 401); andere Konten sind nicht betroffen. In der Web-PWA erreichst du dies über <strong>Einstellungen → „Konto löschen“</strong>; auf der Landing Page genügt zum Logout das Verlassen/Abmelden, für die Kontolöschung nutze bitte die Web-PWA oder [PRIVACY EMAIL].</li>
+          <li><strong>Keine feste Frist für Kontodaten:</strong> Deine Daten bleiben bis zur Kontolöschung bestehen. nginx-Logs: <strong>[NGINX LOG RETENTION]</strong>; Backups: <strong>[BACKUP RETENTION]</strong>.</li>
+          <li><strong>Keine E-Mail-Wiederherstellung:</strong> Da keine E-Mail gespeichert wird, ist nach Passwortverlust nur eine neue Registrierung oder eine Kontolöschung durch den Betreiber nach Identitätsprüfung möglich.</li>
+        </ul>
+      </section>
+
+      <section aria-labelledby="ds-rechte">
+        <h2 id="ds-rechte">7. Deine Rechte nach der DSGVO</h2>
+        <p>Du hast gegenüber dem Verantwortlichen jederzeit folgende Rechte:</p>
+        <ul>
+          <li><strong>Auskunftsrecht (Art. 15 DSGVO)</strong> — Selbstservice: <code>GET /api/auth/me</code> (Kontodaten); für eine vollständige Auskunft aller gespeicherten Daten: [PRIVACY EMAIL].</li>
+          <li><strong>Recht auf Berichtigung (Art. 16 DSGVO)</strong> — Benutzername/App-Daten direkt in der Anwendung; zusätzlich über [PRIVACY EMAIL].</li>
+          <li><strong>Recht auf Löschung (Art. 17 DSGVO)</strong> — Selbstservice: <code>DELETE /api/auth/me</code> (Web-PWA: Einstellungen → „Konto löschen“) löscht Konto und per-Konto-Datenbank sofort.</li>
+          <li><strong>Recht auf Einschränkung der Verarbeitung (Art. 18 DSGVO)</strong> — über [PRIVACY EMAIL].</li>
+          <li><strong>Recht auf Datenübertragbarkeit (Art. 20 DSGVO)</strong> — Export deiner App-Daten über die Anwendung bzw. auf Anfrage an [PRIVACY EMAIL].</li>
+          <li><strong>Widerspruchsrecht (Art. 21 DSGVO)</strong> — gegen Verarbeitungen auf Grundlage von Art. 6 Abs. 1 lit. f DSGVO (nginx-Logs, Missbrauchsabwehr) über [PRIVACY EMAIL].</li>
+          <li><strong>Recht auf Beschwerde bei einer Aufsichtsbehörde (Art. 77 DSGVO)</strong> — zuständig ist <strong>[COMPETENT LANDESDATENSCHUTZBEHOERDE]</strong>; du kannst dich außerdem bei jeder anderen Datenschutz-Aufsichtsbehörde beschweren.</li>
+        </ul>
+        <p>Eine erteilte Einwilligung — soweit sie für einzelne optionale Funktionen erforderlich ist — kannst du jederzeit mit Wirkung für die Zukunft widerrufen. Kontakt für alle datenschutzbezogenen Anfragen: <a href="mailto:[PRIVACY EMAIL]">[PRIVACY EMAIL]</a> (bitte keine Geheimnisse in öffentlichen GitHub-Issues).</p>
+      </section>
+
+      <section aria-labelledby="ds-aufsicht">
+        <h2 id="ds-aufsicht">8. Zuständige Aufsichtsbehörde</h2>
+        <p>[COMPETENT LANDESDATENSCHUTZBEHOERDE]</p>
+      </section>
+
+      <nav class="legal-nav" aria-label="Weitere rechtliche Informationen">
+        <a href="./impressum.html">Impressum</a>
+        <a href="./index.html">Zur Startseite</a>
+      </nav>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <span>FridgeTrack · <a href="./impressum.html">Impressum</a> · <a href="./datenschutz.html">Datenschutz</a> · <a href="https://github.com/Nio20-max/FridgeTrack/blob/main/LICENSE">MIT-Lizenz</a></span>
+      <span class="muted-text">Diese Seite ist statisch und enthält keine externen CDN-Abhängigkeiten.</span>
+    </div>
+  </footer>
+</body>
+</html>

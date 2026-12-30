@@ -1308,8 +1308,8 @@ def test_app_self_update_endpoints(client: TestClient, tmp_path, monkeypatch):
         latest = client.get("/api/app/latest")
     assert latest.status_code == 200
     assert latest.json() == {
-        "version_code": 2,
-        "version_name": "2.1.0",
+        "version_code": 6,
+        "version_name": "2.5.0",
         "apk_url": "/api/app/latest.apk",
         "changelog": "",
     }
@@ -1359,8 +1359,8 @@ def test_app_self_update_endpoints(client: TestClient, tmp_path, monkeypatch):
         latest3 = client.get("/api/app/latest")
     assert latest3.status_code == 200
     assert latest3.json() == {
-        "version_code": 2,
-        "version_name": "2.1.0",
+        "version_code": 6,
+        "version_name": "2.5.0",
         "apk_url": "/api/app/latest.apk",
         "changelog": "",
     }

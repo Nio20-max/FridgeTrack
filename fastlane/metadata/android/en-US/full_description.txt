@@ -1,0 +1,27 @@
+FridgeTrack is a self-hosted kitchen and household inventory tracker. You run the
+open-source backend yourself (Python/FastAPI + SQLite, MIT licensed) and connect
+this Android client to your own server — no vendor account, no cloud, no tracking.
+
+Features:
+• Inventory with locations (fridge, freezer, pantry, bathroom & household) and
+  expiration dates, including FEFO (first expired, first out) scan-out.
+• Barcode / QR scanning via camera or USB/Bluetooth HID scanner, with automatic
+  product lookup on Open Food Facts, Open Beauty Facts and Open Products Facts.
+• Favorites and minimum-stock auto-restock into the shopping list.
+• Recipes with portion scaling, "use up leftovers" filter, URL/JSON-LD import
+  and weekly meal plan with one-tap shopping list generation.
+• Shopping list with check-off straight into inventory, plus receipt capture
+  and monthly spending breakdown.
+• Dark / light / system theme and optional in-app APK self-updates from your
+  own server (SHA-256 verified).
+
+Camera hardware is optional (android.hardware.camera is not required): the app
+also works with a connected HID barcode scanner or manual entry.
+
+Source code: https://github.com/Nio20-max/FridgeTrack
+License: MIT
+
+Privacy / Impressum (hosted tier only — these legal pages are drafts pending
+operator facts; self-hosting has no operator):
+https://fridgetrack.duckdns.org/datenschutz.html
+https://fridgetrack.duckdns.org/impressum.html

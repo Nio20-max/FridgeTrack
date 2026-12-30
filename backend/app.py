@@ -282,8 +282,8 @@ LEGACY_LOCAL_APK_URL = "/api/app/latest.apk"
 ALLOWED_GITHUB_APK_HOSTS = {"github.com", "objects.githubusercontent.com"}
 
 DEFAULT_APP_METADATA: dict[str, Any] = {
-    "version_code": 2,
-    "version_name": "2.1.0",
+    "version_code": 6,
+    "version_name": "2.5.0",
     "apk_url": LEGACY_LOCAL_APK_URL,
     "changelog": "",
 }

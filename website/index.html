@@ -140,7 +140,7 @@
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="2" width="14" height="20" rx="3"/><line x1="5" y1="10" x2="19" y2="10"/><path d="M9 15h6"/></svg>
             </span>
             <h3>Web &amp; Android</h3>
-            <p>Zero-Build Web-PWA für Browser und Home-Screen, dazu eine native Android-App (Kotlin, Material 3, CameraX, ML Kit) mit In-App-Self-Update für selbst gehostete APKs. Dunkel-, Hell- und Systemdesign inklusive.</p>
+            <p>Zero-Build Web-PWA für Browser und Home-Screen, dazu eine native Android-App (Kotlin, Material 3, CameraX, ZXing &amp; tess-two für Barcode-Scan und Offline-OCR, komplett FOSS ohne Google Play Services) mit In-App-Self-Update für selbst gehostete APKs. Dunkel-, Hell- und Systemdesign inklusive.</p>
           </article>
 
           <article class="card feature-card">
@@ -208,7 +208,7 @@
             <button class="btn btn-primary btn-block" type="submit">Bei gehostetem Konto anmelden</button>
           </form>
 
-          <p class="auth-config-hint">Verbindung zum gehosteten Dienst: <code>https://fridgetrack.duckdns.org/api/auth</code> · nach erfolgreicher Anmeldung führst du mit dem Bearer-Token zur App weiter.</p>
+          <p class="auth-config-hint">Verbindung zum gehosteten Dienst: <code>https://fridgetrack.duckdns.org/api/auth</code> · nach erfolgreicher Anmeldung führst du mit dem Bearer-Token zur App weiter.<br>Mit der Registrierung akzeptierst du unsere <a href="./datenschutz.html">Datenschutzerklärung</a> und siehst das <a href="./impressum.html">Impressum</a>.</p>
         </div>
       </div>
     </section>
@@ -310,7 +310,7 @@
           <dl class="credit-list">
             <div><dt>Backend</dt><dd>Python · FastAPI · SQLite</dd></div>
             <div><dt>Web</dt><dd>Zero-Build HTML / CSS / Vanilla JS PWA</dd></div>
-            <div><dt>Android</dt><dd>Kotlin · Jetpack Compose · Material 3 · CameraX · ML Kit</dd></div>
+            <div><dt>Android</dt><dd>Kotlin · Jetpack Compose · Material 3 · CameraX · ZXing · tess-two (FOSS, Offline-OCR &amp; Barcode-Scan, ohne Play Services)</dd></div>
             <div><dt>Datenquellen</dt><dd>Open Food Facts · Open Beauty Facts · Open Products Facts</dd></div>
             <div><dt>Lizenz</dt><dd><a href="https://github.com/Nio20-max/FridgeTrack/blob/main/LICENSE">MIT</a> · Copyright (c) 2026 Nio</dd></div>
             <div><dt>Notices</dt><dd><a href="https://github.com/Nio20-max/FridgeTrack/blob/main/THIRD_PARTY_NOTICES.md">THIRD_PARTY_NOTICES.md</a></dd></div>
@@ -322,7 +322,7 @@
 
   <footer class="site-footer">
     <div class="container footer-inner">
-      <span>FridgeTrack · <a href="https://github.com/Nio20-max/FridgeTrack/blob/main/LICENSE">MIT-Lizenz</a> · <a href="https://github.com/Nio20-max/FridgeTrack/blob/main/THIRD_PARTY_NOTICES.md">Third-Party-Notices</a></span>
+      <span>FridgeTrack · <a href="./impressum.html">Impressum</a> · <a href="./datenschutz.html">Datenschutz</a> · <a href="https://github.com/Nio20-max/FridgeTrack/blob/main/LICENSE">MIT-Lizenz</a> · <a href="https://github.com/Nio20-max/FridgeTrack/blob/main/THIRD_PARTY_NOTICES.md">Third-Party-Notices</a></span>
       <span class="muted-text">Diese Seite ist statisch und enthält keine externen CDN-Abhängigkeiten.</span>
     </div>
   </footer>
