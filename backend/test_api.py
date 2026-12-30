@@ -3249,3 +3249,48 @@ def test_is_allowed_apk_url_rejects_credentials_ports_and_wrong_hosts(bad_url):
 )
 def test_is_allowed_apk_url_accepts_expected_hosts(good_url):
     assert app_module._is_allowed_apk_url(good_url) is True
+
+
+def test_h4_non_loopback_host_off_mode_never_reflects_origin(auth_client: TestClient, monkeypatch):
+    """Public vhost in off/token mode must not grant wildcard/reflected CORS (H4)."""
+    monkeypatch.delenv("FRIDGETRACK_AUTH_ORIGIN", raising=False)
+    r = auth_client.get(
+        "/api/health",
+        headers={"Host": "fridgetrack.duckdns.org", "Origin": "https://evil.example"},
+    )
+    assert r.status_code == 200
+    assert "access-control-allow-origin" not in r.headers
+    assert r.headers.get("vary") == "Origin"
+
+    preflight = auth_client.options(
+        "/api/items",
+        headers={
+            "Host": "fridgetrack.duckdns.org",
+            "Origin": "https://evil.example",
+            "Access-Control-Request-Method": "GET",
+        },
+    )
+    assert preflight.status_code == 204
+    assert "access-control-allow-origin" not in preflight.headers
+
+    # Loopback Host keeps legacy self-hosted off-mode behavior.
+    local = auth_client.get(
+        "/api/health",
+        headers={"Host": "localhost:8790", "Origin": "https://evil.example"},
+    )
+    assert local.headers.get("access-control-allow-origin") == "https://evil.example"
+
+
+def test_m1_safe_urlopen_rejects_non_default_https_port(monkeypatch):
+    """Initial URL must reject non-default ports like _SafeRedirectHandler does (M1)."""
+    import services
+
+    monkeypatch.delenv("FRIDGETRACK_ALLOW_INSECURE_IMPORT", raising=False)
+    with (
+        patch("services._resolve_addrinfo", side_effect=_public_addrinfo) as dns,
+        patch("services._build_opener") as mock_opener,
+    ):
+        with pytest.raises(ValueError, match="non-default port"):
+            services._safe_urlopen("https://public.example:8443/x")
+    dns.assert_not_called()
+    mock_opener.assert_not_called()

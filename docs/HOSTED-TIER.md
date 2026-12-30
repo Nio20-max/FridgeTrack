@@ -1,10 +1,18 @@
 # FridgeTrack Hosted Tier — Design & Blockers (2026-12-30)
 
-Status: **DESIGN PROPOSAL — NOT DEPLOYED.** No public DNS record, public vhost,
-Pages site, or hosted accounts have been created. Section 9 lists the decisions
-required from nio before any public exposure.
+Status (2026-12-30): **IN PROGRESS — NOT YET PUBLICLY EXPOSED.** The intended
+standard public domain is **`https://fridgetrack.duckdns.org`**, which already
+resolves to `vps_big` (`185.182.8.53`), but the public nginx vhost is drafted
+only and **intentionally held back** from deployment. GitHub Pages
+(`https://nio20-max.github.io/FridgeTrack/`) is **optional**, not the primary
+domain; `pages.yml` exists but Pages has not been enabled. Optional `accounts`
+mode is implemented in code but **NOT yet enabled** on the deployed single-user
+DB (`FRIDGETRACK_AUTH_MODE` unset → `off`, containing nio's real data). Section
+8 lists decisions and section 10 lists the exact remaining audit blockers.
 
-This document covers a **free public hosted tier** under nio's constraint:
+Original design constraint (superseded as the primary domain by nio's
+2026-12-30 decision to use `fridgetrack.duckdns.org` as the standard public
+domain pointing at `vps_big`):
 
 > The public hosted UI must use a **free `github.io` subdomain**
 > (`https://nio20-max.github.io/FridgeTrack/` via GitHub Pages), **not** a
@@ -12,7 +20,11 @@ This document covers a **free public hosted tier** under nio's constraint:
 > (WireGuard host), with the static website UI published on GitHub Pages.
 
 Self-hosted FridgeTrack is unchanged: FastAPI serves `web/` directly at `/`,
-no login, `FRIDGETRACK_AUTH_MODE=off` (the default).
+no login, `FRIDGETRACK_AUTH_MODE=off` (the default). The deployed `vps_big`
+service (`fridgetrack.service`, `127.0.0.1:8790`, `/var/lib/fridgetrack/fridgetrack.db`)
+currently runs in this single-user `off` mode; the WG-only vhost
+`https://fridge.agents.nikolai-linschmann.de` remains the only deployed entry
+point.
 
 ---
 
@@ -108,37 +120,51 @@ site repo has it). Also: `website/app.js` defaults `DEFAULT_HOSTED_API_BASE` to
 
 ---
 
-## 2. Architecture
+## 2. Architecture (target state, 2026-12-30)
+
+Primary public domain is `fridgetrack.duckdns.org` (A → `185.182.8.53`,
+`vps_big`), owned by nio and intended to remain the stable domain across updates
+(including APK server URL). GitHub Pages is an optional static UI/landing host,
+not the primary domain, and is not enabled yet.
 
 ```text
   Browser (any internet user, HTTPS)
         │
-        │ 1. GET https://nio20-max.github.io/FridgeTrack/
+        │ 1. GET https://fridgetrack.duckdns.org/   (primary, same-origin)
+        │    OR (optional, not primary):
+        │       GET https://nio20-max.github.io/FridgeTrack/  (Pages, static only)
         ▼
   ┌─────────────────────────────────────────────────────────┐
-  │ GitHub Pages (free, static only, TLS by GitHub)         │
+  │ GitHub Pages (OPTIONAL — disabled as of 2026-12-30)     │
   │ website/index.html + app.js + styles.css (landing/auth) │
   │ No server code, no DB, no secrets                       │
   └──────────────────────────┬──────────────────────────────┘
-                             │ 2. fetch('https://api.<public-host>/api/...')
-                             │    Origin: https://nio20-max.github.io
+                             │ 2. fetch('https://fridgetrack.duckdns.org/api/...')
+                             │    Origin: https://nio20-max.github.io (if Pages used)
                              │    Credentials: Bearer token (no cookie)
                              ▼
   ┌─────────────────────────────────────────────────────────┐
-  │ PUBLIC EDGE on vps_big (185.182.8.53) — NOT YET BUILT   │
-  │ nginx vhost + forceSSL + enableACME (Let's Encrypt)     │
+  │ PUBLIC EDGE on vps_big (185.182.8.53) — DRAFTED,        │
+  │ INTENTIONALLY NOT DEPLOYED (security hold)              │
+  │ fridgetrack.duckdns.org: nginx + forceSSL + enableACME  │
   │ NO WG-only ACL, NO Authelia auth_request on API paths   │
-  │ Strict CORS: Access-Control-Allow-Origin:               │
-  │   https://nio20-max.github.io only (never *)            │
-  │ OPTIONS preflight, rate limit, request size limit       │
+  │ Strict CORS / FRIDGETRACK_AUTH_ORIGIN (exact HTTPS      │
+  │   origin, never *), OPTIONS preflight, rate limit,      │
+  │   request size limit, security headers                  │
   │ Note: backend/auth.py currently sets SameSite=lax on    │
   │   its session cookie -> cross-site cookie NOT sent;     │
   │   hosted UI MUST use Authorization: Bearer <token>     │
   └──────────────────────────┬──────────────────────────────┘
                              │ 3. reverse proxy (loopback/WG)
+                             │    Current deployed vhost:
+                             │    https://fridge.agents.nikolai-linschmann.de
+                             │    (WG-only, 403 from internet)
                              ▼
   ┌─────────────────────────────────────────────────────────┐
-  │ FastAPI backend (FRIDGETRACK_AUTH_MODE=accounts)        │
+  │ FastAPI backend on 127.0.0.1:8790                       │
+  │ CURRENT DEPLOY: FRIDGETRACK_AUTH_MODE unset (= off),    │
+  │   single-user DB /var/lib/fridgetrack/fridgetrack.db    │
+  │ TARGET (blocked): FRIDGETRACK_AUTH_MODE=accounts        │
   │  - users / sessions tables (central auth DB)            │
   │  - per-user SQLite file:                                │
   │      <data_dir>/users/<user_id>/fridgetrack.db          │
@@ -314,7 +340,7 @@ Hosted mode (`FRIDGETRACK_AUTH_MODE=accounts`):
 3. **Login:** `POST /api/auth/login` → verify password hash (constant-time),
    create random 256-bit session token, store only its SHA-256 hash in the
    `sessions` table with `expires_at` (`FRIDGETRACK_SESSION_TTL_SECONDS`,
-   default 604800 = 7 days), return the raw token to the client.
+   default 86400 = 24 hours), return the raw token to the client.
 4. API client sends `Authorization: Bearer <token>` on every `/api/*` call
    (never a cross-site cookie). **Important:** `backend/auth.py` currently also
    sets `fridgetrack_session` with `samesite="lax"`; a `lax` cookie is *not*
@@ -348,7 +374,7 @@ APKs keep the existing no-login flow.
 | Barcode lookup | cached, ≤ 60 req/min/user | Be polite to Open Food Facts |
 | Auth endpoints | ≤ 10 register / 20 login attempts per IP per hour, exponential backoff | Brute-force protection |
 | API global | ≤ 300 req/min per account, ≤ 60 req/min unauthenticated | Denial-of-service protection |
-| Session TTL | 7 days (`FRIDGETRACK_SESSION_TTL_SECONDS=604800`) | Reasonable for a kitchen app |
+| Session TTL | 24 hours (`FRIDGETRACK_SESSION_TTL_SECONDS=86400`, backend/config.py default) | Reasonable for a kitchen app |
 | GitHub Pages bandwidth | 100 GB/month soft cap (GitHub side) | Static assets only, so unlikely to be hit |
 | Backups | Nightly `users/` + auth DB snapshot, 7–30 day retention | Data loss prevention |
 
@@ -402,11 +428,10 @@ These are proposals, not implemented limits.
 
 ## 8. Decisions required from nio before any public exposure
 
-1. **Public API hostname + DNS provider.** Which public hostname outside
-   `nikolai-linschmann.de` may point at `vps_big` (`185.182.8.53`)? A free
-   dynamic DNS name, a new domain, or a different provider? Confirm that the
-   user constraint ("NOT a nikolai-linschmann.de subdomain") applies to the API
-   host as well as the UI.
+1. **Public API hostname + DNS provider — DECIDED 2026-12-30:** nio chose
+   `fridgetrack.duckdns.org` as the standard public domain pointing at
+   `vps_big` (`185.182.8.53`); DNS already resolves there and updates must keep
+   the domain. `fridge.agents.nikolai-linschmann.de` stays WG-only.
 2. **Public exposure approval on vps_big.** Explicitly approve a new public
    nginx vhost with ports 80 (ACME HTTP-01) and 443 open to the internet,
    without WG-only ACL and without Authelia on `/api/*` (coord-gated deploy,
@@ -452,3 +477,118 @@ These are proposals, not implemented limits.
   store entry #793 (`*.agents` WG-only `allow 10.50.0.0/24; deny all`, target
   `185.182.8.53`, Authelia rule for off-WG access).
 - `git diff --check` (run after file creation; see report).
+- **2026-12-30 status refresh:** live check on `vps_big`
+  (`systemctl show fridgetrack.service -p Environment`) shows no
+  `FRIDGETRACK_AUTH_MODE` → deployed single-user DB in `off` mode;
+  `curl -I https://fridgetrack.duckdns.org/api/health` returned no HTTP
+  response (public vhost not deployed). KB #1217 and thread run #36 confirm
+  `Nio/infra` PR #399 merged as `75480f1` with the public vhost deliberately
+  gated off.
+
+---
+
+## 10. Exact remaining blockers from the security audits (2026-12-30)
+
+Deep audit swarms (auth/multi-tenancy, SSRF/network/updater/supply chain,
+website/Android/public exposure) plus the F-Droid/IzzyOnDroid publishing audit
+produced the following state. Checked = fixed in this GitHub repo (PR #3 / commit
+`f134c29` and parallel fix tracks), unchecked = still blocking public exposure
+or store publishing. **The public `fridgetrack.duckdns.org` vhost must remain
+disabled until every unchecked item below that affects public exposure is done
+and deployed on `vps_big`.** **A public vhost must NEVER be enabled with
+`FRIDGETRACK_AUTH_MODE=off` or `token` (H4):** wildcard/reflected CORS is now
+restricted to loopback Hosts; public deployment requires
+`FRIDGETRACK_AUTH_MODE=accounts` with an exact HTTPS `FRIDGETRACK_AUTH_ORIGIN`.
+
+### Public exposure / backend (blocking `fridgetrack.duckdns.org`)
+
+- [x] **H4 no wildcard CORS on non-loopback Hosts:** `DynamicCORSMiddleware`
+      (`backend/app.py`) grants wildcard/reflected CORS only for loopback Hosts
+      (`localhost`, `127.0.0.1`, `::1`, plus TestClient's `testserver`);
+      non-loopback Hosts require an exact `FRIDGETRACK_AUTH_ORIGIN` and always
+      send `Vary: Origin`
+      (`test_h4_non_loopback_host_off_mode_never_reflects_origin`).
+- [x] **H1 fail-open auth config:** invalid `FRIDGETRACK_AUTH_MODE` now raises
+      `ValueError`/`RuntimeError` instead of downgrading to `off`
+      (`backend/config.py`, `test_h1_unknown_auth_mode_never_fails_open`).
+- [x] **H2 exact HTTPS origin required in accounts mode:**
+      `FRIDGETRACK_AUTH_ORIGIN` validated (no `*`, plain HTTP, path, port 0);
+      fail closed on startup (`test_h2_accounts_mode_requires_exact_https_origin`).
+- [x] **HIGH SSRF scheme downgrade / bounded reads / DNS-rebinding:** DNS-rebinding /
+      TOCTOU pinned-IP fix implemented in `f134c29` (`backend/services.py`: every
+      DNS answer validated, resolved IP pinned at connect time, re-validated and
+      re-pinned on every redirect hop) plus `https`-only enforcement, private/
+      loopback/link-local/metadata blocking, redirect limits, 2 MiB +
+      decompression caps, initial-URL and redirect non-default-port rejection
+      (localhost dev exception only), strict Instagram URL `fullmatch`, generic
+      import errors.
+- [x] **M1 separate rate-limit buckets:** login vs. register vs. per-IP username
+      spraying (`test_m1_separate_rate_limit_buckets`).
+- [x] **M2 session revocation / expiry / default TTL:** `DELETE /api/auth/sessions`,
+      expiry purge, `FRIDGETRACK_SESSION_TTL_SECONDS` default **86400 (24h)**
+      (`test_m2_logout_all_sessions_expiry_purge_and_default_ttl`).
+- [x] **M3 atomic registration:** `init_db` failure creates no orphan user/session
+      (`test_m3_register_init_db_failure_creates_no_orphan_user`).
+- [x] **M4 scrypt parameter bounds:** `verify_password` rejects out-of-bounds or
+      malformed scrypt hashes; `SCRYPT_N=2**16`
+      (`test_m4_verify_password_bounds_scrypt_params`).
+- [x] **Supply-chain pins:** `backend/requirements.txt` exact-pinned to the
+      tested environment; `.github/workflows/pages.yml` actions pinned to full
+      40-char commit SHAs with `id-token: write` retained for OIDC.
+- [ ] **Enable `FRIDGETRACK_AUTH_MODE=accounts` on the deployed `vps_big` copy**
+      with an exact HTTPS `FRIDGETRACK_AUTH_ORIGIN` and migrate/replace the
+      existing unauthenticated single-user `/var/lib/fridgetrack/fridgetrack.db`
+      (currently real nio data in `off` mode). This is the primary blocker:
+      exposing the current DB publicly would leak nio's fridge, receipts, and
+      spending data.
+- [ ] **Deploy the hardened backend + public `fridgetrack.duckdns.org` vhost**
+      from `Nio/infra` (PR #399 merged as `75480f1` but public vhost left off;
+      port the remaining PR #3 security fixes too) with `forceSSL`, `enableACME`,
+      rate-limit/security headers, no WG-only ACL and no Authelia on `/api/*`,
+      keeping `fridge.agents.nikolai-linschmann.de` WG-only.
+- [ ] **Verify public TLS/edge end-to-end:** ACME cert for
+      `fridgetrack.duckdns.org`, port 80/443 reachability, public 200 on the
+      intended UI/API and public 403 on any WG-only host, HSTS, exact-origin CORS
+      and `OPTIONS` preflight.
+- [ ] **Per-IP / per-account quotas and abuse limits** on auth, recipe imports,
+      OCR, and barcode lookups; reverse-proxy request size limits; disk quotas
+      and upload caps (section 6 proposals are not implemented).
+- [ ] **Backups & isolation for hosted accounts:** include central users/sessions
+      DB and `users/*/fridgetrack.db` in `services/backup.nix`; test restore;
+      document retention and account deletion.
+- [ ] **Monitoring:** alert on 5xx, ACME renewal failures, disk usage, abnormal
+      auth/import rates; coord-gated deploy for all `vps_big` changes.
+- [ ] **Privacy notice / legal:** publish what data the API stores, retention and
+      deletion policy; Pages usage policy forbids commercial SaaS and sensitive
+      transactions if Pages is enabled.
+
+### Optional GitHub Pages UI
+
+- [ ] **Enable Pages** on `Nio20-max/FridgeTrack` (source "GitHub Actions") and
+      run `.github/workflows/pages.yml`; currently disabled.
+- [ ] **Pages-relative asset/API config:** make `website/` publishable as a
+      standalone artifact (relative links, absolute hosted API base pointing at
+      `https://fridgetrack.duckdns.org`, not `'/api/auth'`).
+- [ ] **FRIDGETRACK_AUTH_ORIGIN / CORS decision** if Pages is used alongside
+      `fridgetrack.duckdns.org` (allowlist of exact HTTPS origins, never `*`).
+
+### Android / F-Droid / IzzyOnDroid publishing
+
+- [x] **APK updater integrity:** GitHub Releases `/api/app/latest` proxy + direct
+      fallback, HTTPS GitHub host pinning, no-redirect download, mandatory
+      SHA-256 digest verification (fails closed until a Release with APK +
+      `sha256:` digest is published).
+- [x] **Conditional Android login:** LoginScreen only in `accounts` mode;
+      no login screen shown in off/no-auth mode (18 screens/dialogs walked on
+      emulator, `crashed: false`).
+- [ ] **Release signing config** (no signed Release APK yet) and a GitHub
+      Release containing the signed APK + `sha256:` digest so the in-app updater
+      can actually work.
+- [ ] **F-Droid / IzzyOnDroid metadata & build compliance:** fastlane/metadata,
+      `usesCleartextTraffic=true` and `REQUEST_INSTALL_PACKAGES` cleanup,
+      ML Kit Play Services / `NonFreeDep`/`NonFreeAssets` decision, version tag
+      vs. `versionCode` mismatch (`v2.4.0` vs `versionCode 5`), and reproducible
+      build for `Binaries` + `AllowedAPKSigningKeys`. Path: IzzyOnDroid first
+      (developer-signed APK compatible with the in-app updater), then F-Droid main.
+- [ ] **Android transport/credential hardening** from the website/Android audit
+      (parallel fix track on Android sources).

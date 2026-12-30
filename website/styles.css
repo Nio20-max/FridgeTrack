@@ -376,6 +376,11 @@ code {
 .auth-status.is-success { border-color: var(--fresh-border); background: var(--fresh-bg); }
 .auth-status strong { display: block; margin-bottom: 2px; }
 .auth-status span { display: block; font-weight: 400; color: var(--ink-muted); }
+.auth-status .auth-success-actions {
+  display: flex; flex-wrap: wrap; gap: var(--s2); margin-top: var(--s3);
+}
+.auth-status .auth-success-actions a,
+.auth-status .auth-success-actions button { text-decoration: none; }
 
 /* ==================== Self Hosting ==================== */
 .selfhost-grid {

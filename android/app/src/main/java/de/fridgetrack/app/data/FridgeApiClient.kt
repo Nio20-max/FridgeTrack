@@ -13,6 +13,7 @@ import de.fridgetrack.app.model.ShoppingItem
 import de.fridgetrack.app.model.StorageLocation
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -38,6 +39,11 @@ class FridgeApiClient {
         .connectTimeout(2500, TimeUnit.MILLISECONDS)
         .readTimeout(5000, TimeUnit.MILLISECONDS)
         .writeTimeout(5000, TimeUnit.MILLISECONDS)
+        .addInterceptor { chain ->
+            val request = chain.request()
+            requireSafeRequest(request.url, request.header("Authorization") != null)
+            chain.proceed(request)
+        }
         .build()
 
     /** APK downloads follow redirects manually with a strict host allowlist. */
@@ -47,10 +53,46 @@ class FridgeApiClient {
         .writeTimeout(5000, TimeUnit.MILLISECONDS)
         .followRedirects(false)
         .followSslRedirects(false)
+        .addInterceptor { chain ->
+            val request = chain.request()
+            require(request.url.scheme.equals("https", ignoreCase = true)) {
+                "APK-Download nur über HTTPS erlaubt – Installation abgebrochen"
+            }
+            requireSafeRequest(request.url, carriesCredentials = false)
+            chain.proceed(request)
+        }
         .build()
 
+    /** Loopback hosts are the only destinations allowed to use cleartext HTTP. */
+    private fun isLoopbackHost(host: String): Boolean {
+        val normalized = host.trim().lowercase().removePrefix("[").removeSuffix("]")
+        return normalized == "localhost" || normalized == "127.0.0.1" || normalized == "::1"
+    }
+
+    private fun requireSafeRequest(url: HttpUrl, carriesCredentials: Boolean) {
+        val isHttps = url.scheme.equals("https", ignoreCase = true)
+        if (!isHttps && !isLoopbackHost(url.host)) {
+            error("Unsichere Verbindung zu ${url.host} blockiert: nur HTTPS für entfernte Server erlaubt")
+        }
+        if (carriesCredentials && !isHttps && !isLoopbackHost(url.host)) {
+            error("Zugangsdaten dürfen nicht unverschlüsselt an entfernte Hosts gesendet werden")
+        }
+    }
+
+    /** Validates the configured base URL and returns its trimmed form. */
+    private fun requireSecureBase(baseUrl: String): String {
+        val clean = baseUrl.trim().trimEnd('/')
+        val parsed = runCatching { clean.toHttpUrl() }
+            .getOrElse { error("Ungültige Backend-URL") }
+        requireSafeRequest(parsed, carriesCredentials = false)
+        return clean
+    }
+
     private fun buildRequest(url: String, token: String): Request.Builder {
-        val builder = Request.Builder().url(url)
+        val parsed = runCatching { url.toHttpUrl() }
+            .getOrElse { error("Ungültige Anfrage-URL") }
+        requireSafeRequest(parsed, carriesCredentials = token.isNotBlank())
+        val builder = Request.Builder().url(parsed)
         if (token.isNotBlank()) {
             builder.addHeader("Authorization", "Bearer ${token.trim()}")
         }
@@ -65,7 +107,7 @@ class FridgeApiClient {
         payload: JSONObject? = null
     ): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
-            val cleanUrl = baseUrl.trimEnd('/')
+            val cleanUrl = requireSecureBase(baseUrl)
             val builder = buildRequest("$cleanUrl$path", token)
             val body = payload?.toString()?.toRequestBody(jsonMediaType)
             val request = when (method) {
@@ -118,7 +160,7 @@ class FridgeApiClient {
     suspend fun getAuthConfig(baseUrl: String, token: String = ""): Result<AuthConfig> =
         withContext(Dispatchers.IO) {
             runCatching {
-                val cleanUrl = baseUrl.trimEnd('/')
+                val cleanUrl = requireSecureBase(baseUrl)
                 val request = buildRequest("$cleanUrl/api/auth/config", token).get().build()
                 client.newCall(request).execute().use { response ->
                     val text = response.body?.string().orEmpty()
@@ -167,18 +209,33 @@ class FridgeApiClient {
         identifier: String,
         password: String
     ): Result<String> {
+        val cleanBase = requireSecureBase(baseUrl)
+        val baseUrlParsed = cleanBase.toHttpUrl()
+        val rawEndpoint = loginEndpoint.trim()
         val path = when {
-            loginEndpoint.startsWith("http://", ignoreCase = true) ||
-                loginEndpoint.startsWith("https://", ignoreCase = true) -> loginEndpoint
-            loginEndpoint.startsWith("/") -> loginEndpoint
-            else -> "/$loginEndpoint"
+            rawEndpoint.startsWith("http://", ignoreCase = true) ||
+                rawEndpoint.startsWith("https://", ignoreCase = true) -> {
+                // Absolute login endpoints must be same-origin HTTPS; never send
+                // credentials to a different host or over cleartext.
+                val absolute = runCatching { rawEndpoint.toHttpUrl() }
+                    .getOrElse { error("Ungültiger Login-Endpunkt") }
+                require(
+                    absolute.scheme.equals("https", ignoreCase = true) &&
+                        baseUrlParsed.scheme.equals("https", ignoreCase = true) &&
+                        absolute.host.equals(baseUrlParsed.host, ignoreCase = true) &&
+                        absolute.port == baseUrlParsed.port
+                ) { "Login-Endpunkt muss HTTPS auf demselben Origin sein" }
+                absolute.toString()
+            }
+            rawEndpoint.startsWith("/") -> rawEndpoint
+            else -> "/$rawEndpoint"
         }
         val payload = JSONObject().apply {
-            put("email", identifier.trim())
             put("username", identifier.trim())
+            put("email", identifier.trim())
             put("password", password)
         }
-        return post(baseUrl, "", path, payload).map { body ->
+        return post(cleanBase, "", path, payload).map { body ->
             val obj = runCatching { JSONObject(body.trim()) }.getOrNull() ?: error("Ungültige Antwort vom Server")
             val token = listOf("token", "access_token", "session_token")
                 .mapNotNull { obj.optString(it, "").takeIf { v -> v.isNotBlank() && v != JSONObject.NULL.toString() } }
@@ -871,12 +928,11 @@ class FridgeApiClient {
                 host.equals(GITHUB_OBJECTS_HOST, ignoreCase = true)
             ) trimmed else ""
         }
-        // Plain http:// absolute URLs are rejected unless explicitly configured.
+        // Plain http:// absolute URLs are never accepted for APK downloads.
         if (trimmed.startsWith("http://", ignoreCase = true)) return ""
         val cleanBase = baseUrl.trim().trimEnd('/')
-        if (!cleanBase.startsWith("https://", ignoreCase = true) &&
-            !cleanBase.startsWith("http://", ignoreCase = true)
-        ) return ""
+        // APK downloads must be HTTPS even when the app talks to a local http:// backend.
+        if (!cleanBase.startsWith("https://", ignoreCase = true)) return ""
         return if (trimmed.startsWith("/")) "$cleanBase$trimmed" else "$cleanBase/$trimmed"
     }
 
@@ -896,6 +952,11 @@ class FridgeApiClient {
     ): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
             require(url.isNotBlank()) { "Keine APK-URL vorhanden" }
+            val initialApkUrl = runCatching { url.toHttpUrl() }
+                .getOrElse { error("Ungültige APK-URL") }
+            require(initialApkUrl.scheme.equals("https", ignoreCase = true)) {
+                "APK-Download nur über HTTPS erlaubt – Installation abgebrochen"
+            }
             val expectedHex = normalizeSha256(expectedSha256)
             require(expectedHex != null) {
                 "Kein gültiger SHA-256-Prüfwert für das Update vorhanden – Installation abgebrochen"
@@ -968,14 +1029,14 @@ class FridgeApiClient {
         return ApkOrigin(parsed.scheme, parsed.host, parsed.port)
     }
 
-    /** Same-origin redirects, or HTTPS redirects to GitHub release asset hosts. */
+    /** Same-origin HTTPS redirects, or HTTPS redirects to GitHub release asset hosts. */
     private fun isAllowedApkRedirectTarget(rawUrl: String, origin: ApkOrigin): Boolean {
         val parsed = runCatching { rawUrl.toHttpUrl() }.getOrNull() ?: return false
-        if (parsed.scheme.equals(origin.scheme, ignoreCase = true) &&
+        if (!parsed.scheme.equals("https", ignoreCase = true)) return false
+        if (origin.scheme.equals("https", ignoreCase = true) &&
             parsed.host.equals(origin.host, ignoreCase = true) &&
             parsed.port == origin.port
         ) return true
-        if (!parsed.scheme.equals("https", ignoreCase = true)) return false
         val host = parsed.host.lowercase()
         return host == GITHUB_DOWNLOAD_HOST ||
             host.endsWith(".$GITHUB_DOWNLOAD_HOST") ||

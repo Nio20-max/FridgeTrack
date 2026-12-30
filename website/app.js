@@ -2,17 +2,15 @@
 (function () {
   'use strict';
 
-  var DEFAULT_HOSTED_API_BASE = '/api/auth';
+  /* Fixed hosted API base. No runtime override from window or DOM attributes. */
+  var HOSTED_API_BASE = 'https://fridgetrack.duckdns.org/api/auth';
+  var HOSTED_APP_URL = 'https://fridgetrack.duckdns.org/';
 
-  function getApiBase(form) {
-    var candidate =
-      (form && form.getAttribute('data-hosted-api-base')) ||
-      window.FRIDGETRACK_HOSTED_API_BASE ||
-      DEFAULT_HOSTED_API_BASE;
-    return String(candidate).replace(/\/+$/, '');
-  }
+  /* In-memory only: never persist the hosted Bearer token in sessionStorage or
+     localStorage on the github.io/landing origin (XSS / shared-tab isolation). */
+  var activeHostedToken = '';
 
-  function showStatus(message, kind) {
+  function showStatus(message, kind, nodes) {
     var box = document.getElementById('auth-status');
     if (!box) return;
     box.hidden = false;
@@ -25,9 +23,77 @@
       var detail = document.createElement('span');
       detail.textContent =
         kind === 'error'
-          ? 'Der gehostete Authentifizierungsdienst ist nicht erreichbar oder nicht konfiguriert. Für die Selbst-Hosting-Variante ist kein Konto nötig.'
-          : 'Bitte fülle alle Pflichtfelder aus.';
+          ? 'Der gehostete Authentifizierungsdienst ist nicht erreichbar oder hat kein Token geliefert. Für die Selbst-Hosting-Variante ist kein Konto nötig.'
+          : 'Bitte gültigen Benutzernamen und Passwort eingeben.';
       box.appendChild(detail);
+    }
+    if (nodes && nodes.length) {
+      nodes.forEach(function (node) { box.appendChild(node); });
+    }
+  }
+
+  function clearStatus() {
+    var box = document.getElementById('auth-status');
+    if (!box) return;
+    box.hidden = true;
+    box.textContent = '';
+    box.className = 'auth-status';
+  }
+
+  function clearHostedToken() {
+    activeHostedToken = '';
+  }
+
+  /* Tab/session end clears the in-memory token without touching storage. */
+  window.addEventListener('pagehide', clearHostedToken);
+  window.addEventListener('beforeunload', clearHostedToken);
+
+  function makeLink(text, href, className) {
+    var link = document.createElement('a');
+    link.textContent = text;
+    link.href = href;
+    if (className) link.className = className;
+    return link;
+  }
+
+  function showSuccessState(mode) {
+    var actions = document.createElement('span');
+    actions.className = 'auth-success-actions';
+    var appLink = makeLink('Zur App →', HOSTED_APP_URL, 'btn btn-primary btn-sm');
+    appLink.rel = 'noopener noreferrer';
+    var logoutBtn = document.createElement('button');
+    logoutBtn.type = 'button';
+    logoutBtn.className = 'btn btn-secondary btn-sm';
+    logoutBtn.textContent = 'Abmelden';
+    logoutBtn.addEventListener('click', logoutHosted);
+    actions.appendChild(appLink);
+    actions.appendChild(logoutBtn);
+    showStatus(
+      mode === 'register' ? 'Anmeldung erfolgreich (Konto erstellt)' : 'Anmeldung erfolgreich',
+      'success',
+      [actions]
+    );
+  }
+
+  async function logoutHosted() {
+    var token = activeHostedToken;
+    clearHostedToken();
+    if (token) {
+      try {
+        await fetch(HOSTED_API_BASE + '/logout', {
+          method: 'POST',
+          headers: {
+            Authorization: 'Bearer ' + token,
+            Accept: 'application/json'
+          },
+          credentials: 'omit'
+        });
+      } catch (_) { /* clear local token even if the service is unreachable */ }
+    }
+    clearStatus();
+    var statusBox = document.getElementById('auth-status');
+    if (statusBox) {
+      showStatus('Erfolgreich abgemeldet.', 'success');
     }
   }
 
@@ -82,11 +148,7 @@
     Object.keys(panels).forEach(function (key) {
       if (panels[key]) panels[key].hidden = key !== name;
     });
-    if (statusBox) {
-      statusBox.hidden = true;
-      statusBox.textContent = '';
-      statusBox.className = 'auth-status';
-    }
+    clearStatus();
   }
 
   tabs.forEach(function (tab, index) {
@@ -103,30 +165,36 @@
   });
 
   /* ==================== Hosted-tier form submission ==================== */
+  function extractToken(data) {
+    if (!data || typeof data !== 'object') return '';
+    var candidate = typeof data.access_token === 'string'
+      ? data.access_token
+      : (typeof data.token === 'string' ? data.token : '');
+    return candidate.trim();
+  }
+
   async function submitHostedAuth(form, mode) {
     var usernameInput = form.querySelector('input[name="username"]');
-    var email = form.querySelector('input[name="email"]');
     var password = form.querySelector('input[name="password"]');
     var submitBtn = form.querySelector('button[type="submit"]');
-    var usernameValue = usernameInput ? usernameInput.value.trim() : (email ? email.value.trim() : '');
+    var usernameValue = usernameInput ? usernameInput.value.trim() : '';
     var passwordValue = password ? password.value : '';
 
     if (
-      !usernameValue ||
+      !/^[A-Za-z0-9_.@-]{3,32}$/.test(usernameValue) ||
       !passwordValue ||
       (mode === 'register' && (passwordValue.length < 10 ||
         !/[A-Za-z]/.test(passwordValue) || !/[0-9]/.test(passwordValue)))
     ) {
       showStatus(
         'Bitte gültigen Benutzernamen und Passwort eingeben' +
-          (mode === 'register' ? ' (mind. 10 Zeichen, Buchstaben und Ziffern)' : '') + '.',
+          (mode === 'register' ? ' (Benutzername 3–32 Zeichen, Passwort mind. 10 Zeichen mit Buchstaben und Ziffern)' : '') + '.',
         'warn'
       );
       return;
     }
 
-    var base = getApiBase(form);
-    var endpoint = base + (mode === 'register' ? '/register' : '/login');
+    var endpoint = HOSTED_API_BASE + (mode === 'register' ? '/register' : '/login');
     var originalLabel = submitBtn ? submitBtn.textContent : '';
     if (submitBtn) {
       submitBtn.disabled = true;
@@ -142,6 +210,7 @@
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
           body: JSON.stringify({ username: usernameValue, password: passwordValue }),
+          credentials: 'omit',
           signal: controller.signal
         });
       } finally {
@@ -161,15 +230,19 @@
         return;
       }
 
-      showStatus(
-        mode === 'register'
-          ? 'Gehostetes Konto angelegt. Die Anmeldung wird vom gehosteten Backend freigeschaltet.'
-          : 'Anmeldung beim gehosteten Dienst erfolgreich.',
-        'success'
-      );
+      var data = await response.json();
+      var token = extractToken(data);
+      if (!token) {
+        showStatus('Anmeldung nicht abgeschlossen: Der Dienst hat kein Zugangstoken zurückgegeben.', 'error');
+        return;
+      }
+
+      activeHostedToken = token;
+      showSuccessState(mode);
       if (password) password.value = '';
+      if (usernameInput) usernameInput.value = '';
     } catch (error) {
-      showStatus('Gehostetes Backend nicht konfiguriert oder nicht erreichbar (' + base + ').', 'error');
+      showStatus('Gehostetes Backend nicht konfiguriert oder nicht erreichbar (' + HOSTED_API_BASE + ').', 'error');
     } finally {
       if (submitBtn) {
         submitBtn.disabled = false;
@@ -189,12 +262,6 @@
       event.preventDefault();
       submitHostedAuth(panels.login, 'login');
     });
-  }
-
-  /* Expose configured API base for display */
-  var apiBaseCode = document.querySelector('code[data-hosted-api-base]');
-  if (apiBaseCode) {
-    apiBaseCode.textContent = getApiBase(panels.register || panels.login);
   }
 
   /* ==================== Copy-to-clipboard for quickstart commands ==================== */

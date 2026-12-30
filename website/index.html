@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <meta name="theme-color" content="#121417">
   <meta name="description" content="FridgeTrack — Kühlschrank, Essensplan, Rezepte, Einkaufsliste & Ausgaben im Blick. Kostenlos gehostet oder selbst hosten, Open Source unter MIT.">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self' https://fridgetrack.duckdns.org; object-src 'none'; base-uri 'none'; frame-ancestors 'none'">
   <title>FridgeTrack — Küche &amp; Vorrat im Blick</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230f766e'/%3E%3Crect x='18' y='10' width='28' height='44' rx='5' fill='none' stroke='%23fff' stroke-width='4'/%3E%3Cline x1='18' y1='28' x2='46' y2='28' stroke='%23fff' stroke-width='3'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="styles.css">
@@ -64,7 +65,7 @@
 
         <div class="hero-showcase">
           <div class="showcase-frame">
-            <img src="../docs/screenshots/inventory.png" alt="FridgeTrack Inventaransicht mit Beständen, Lagerorten und Haltbarkeitsstatus" width="460" height="920" loading="eager">
+            <img src="./images/inventory.png" alt="FridgeTrack Inventaransicht mit Beständen, Lagerorten und Haltbarkeitsstatus" width="460" height="920" loading="eager">
           </div>
           <div class="showcase-badge">
             <span class="badge badge-fresh">✓ Alles im Blick</span>
@@ -76,15 +77,15 @@
       <div class="container">
         <div class="screenshot-strip" role="list" aria-label="Ansichten von FridgeTrack">
           <figure role="listitem" class="shot-card">
-            <img src="../docs/screenshots/shopping.png" alt="Einkaufsliste mit abhakbaren Artikeln" width="460" height="920" loading="lazy">
+            <img src="./images/shopping.png" alt="Einkaufsliste mit abhakbaren Artikeln" width="460" height="920" loading="lazy">
             <figcaption>Einkaufsliste</figcaption>
           </figure>
           <figure role="listitem" class="shot-card">
-            <img src="../docs/screenshots/recipes.png" alt="Rezeptübersicht mit Portionen und Zutaten" width="460" height="920" loading="lazy">
+            <img src="./images/recipes.png" alt="Rezeptübersicht mit Portionen und Zutaten" width="460" height="920" loading="lazy">
             <figcaption>Rezepte &amp; Reste verwerten</figcaption>
           </figure>
           <figure role="listitem" class="shot-card">
-            <img src="../docs/screenshots/expenses.png" alt="Ausgabenübersicht mit Kategorien und Monatsdiagramm" width="460" height="920" loading="lazy">
+            <img src="./images/expenses.png" alt="Ausgabenübersicht mit Kategorien und Monatsdiagramm" width="460" height="920" loading="lazy">
             <figcaption>Ausgaben &amp; Bons</figcaption>
           </figure>
         </div>
@@ -183,8 +184,8 @@
 
           <form id="hosted-register-form" class="auth-form" role="tabpanel" aria-labelledby="tab-register" novalidate>
             <div class="form-row">
-              <label for="register-username">Benutzername oder E-Mail *</label>
-              <input type="text" id="register-username" name="username" autocomplete="username" required placeholder="name@example.com">
+              <label for="register-username">Benutzername *</label>
+              <input type="text" id="register-username" name="username" autocomplete="username" required minlength="3" maxlength="32" placeholder="z. B. küchenprofi">
               <span class="field-hint">3–32 Zeichen (Buchstaben, Ziffern, _, ., -, @).</span>
             </div>
             <div class="form-row">
@@ -192,13 +193,13 @@
               <input type="password" id="register-password" name="password" autocomplete="new-password" minlength="10" required placeholder="Mindestens 10 Zeichen">
               <span class="field-hint">Mindestens 10 Zeichen, Buchstaben und Ziffern.</span>
             </div>
-            <button class="btn btn-primary btn-block" type="submit">Gehostetes Konto erstellen</button>
+            <button class="btn btn-primary btn-block" type="submit">Gehostetes Konto erstellen &amp; anmelden</button>
           </form>
 
           <form id="hosted-login-form" class="auth-form" role="tabpanel" aria-labelledby="tab-login" hidden novalidate>
             <div class="form-row">
-              <label for="login-username">Benutzername oder E-Mail *</label>
-              <input type="text" id="login-username" name="username" autocomplete="username" required placeholder="name@example.com">
+              <label for="login-username">Benutzername *</label>
+              <input type="text" id="login-username" name="username" autocomplete="username" required placeholder="Dein Benutzername">
             </div>
             <div class="form-row">
               <label for="login-password">Passwort *</label>
@@ -207,7 +208,7 @@
             <button class="btn btn-primary btn-block" type="submit">Bei gehostetem Konto anmelden</button>
           </form>
 
-          <p class="auth-config-hint">API-Basis (Standard: <code>/api/auth</code>): <code data-hosted-api-base>/api/auth</code> · konfigurierbar über <code>window.FRIDGETRACK_HOSTED_API_BASE</code> oder <code>data-hosted-api-base</code> am Formular.</p>
+          <p class="auth-config-hint">Verbindung zum gehosteten Dienst: <code>https://fridgetrack.duckdns.org/api/auth</code> · nach erfolgreicher Anmeldung führst du mit dem Bearer-Token zur App weiter.</p>
         </div>
       </div>
     </section>
@@ -298,9 +299,9 @@
           <p>FridgeTrack steht unter der <strong>MIT-Lizenz</strong>. Der gesamte Codebase — Backend, Web-PWA und native Android-App — wurde mit KI-Unterstützung geschrieben und ist offen für Verbesserungen, Forks und eigene Erweiterungen.</p>
           <p class="muted-text">Die Produkt-/Barcode-Daten stammen von Open Food Facts, Open Beauty Facts und Open Products Facts. Rezepte können über Schema.org/Microdata/OpenGraph sowie Instagram-Reels importiert werden.</p>
           <div class="credit-links">
-            <a class="btn btn-secondary" href="../LICENSE">MIT-Lizenz ansehen</a>
-            <a class="btn btn-secondary" href="../THIRD_PARTY_NOTICES.md">Third-Party-Notices</a>
-            <a class="btn btn-ghost" href="../README.md">Projekt-README</a>
+            <a class="btn btn-secondary" href="https://github.com/Nio20-max/FridgeTrack/blob/main/LICENSE">MIT-Lizenz ansehen</a>
+            <a class="btn btn-secondary" href="https://github.com/Nio20-max/FridgeTrack/blob/main/THIRD_PARTY_NOTICES.md">Third-Party-Notices</a>
+            <a class="btn btn-ghost" href="https://github.com/Nio20-max/FridgeTrack/blob/main/README.md">Projekt-README</a>
           </div>
         </div>
 
@@ -311,8 +312,8 @@
             <div><dt>Web</dt><dd>Zero-Build HTML / CSS / Vanilla JS PWA</dd></div>
             <div><dt>Android</dt><dd>Kotlin · Jetpack Compose · Material 3 · CameraX · ML Kit</dd></div>
             <div><dt>Datenquellen</dt><dd>Open Food Facts · Open Beauty Facts · Open Products Facts</dd></div>
-            <div><dt>Lizenz</dt><dd><a href="../LICENSE">MIT</a> · Copyright (c) 2026 Nio</dd></div>
-            <div><dt>Notices</dt><dd><a href="../THIRD_PARTY_NOTICES.md">THIRD_PARTY_NOTICES.md</a></dd></div>
+            <div><dt>Lizenz</dt><dd><a href="https://github.com/Nio20-max/FridgeTrack/blob/main/LICENSE">MIT</a> · Copyright (c) 2026 Nio</dd></div>
+            <div><dt>Notices</dt><dd><a href="https://github.com/Nio20-max/FridgeTrack/blob/main/THIRD_PARTY_NOTICES.md">THIRD_PARTY_NOTICES.md</a></dd></div>
           </dl>
         </div>
       </div>
@@ -321,7 +322,7 @@
 
   <footer class="site-footer">
     <div class="container footer-inner">
-      <span>FridgeTrack · <a href="../LICENSE">MIT-Lizenz</a> · <a href="../THIRD_PARTY_NOTICES.md">Third-Party-Notices</a></span>
+      <span>FridgeTrack · <a href="https://github.com/Nio20-max/FridgeTrack/blob/main/LICENSE">MIT-Lizenz</a> · <a href="https://github.com/Nio20-max/FridgeTrack/blob/main/THIRD_PARTY_NOTICES.md">Third-Party-Notices</a></span>
       <span class="muted-text">Diese Seite ist statisch und enthält keine externen CDN-Abhängigkeiten.</span>
     </div>
   </footer>

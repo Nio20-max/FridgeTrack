@@ -163,10 +163,28 @@ async def lifespan(_app: FastAPI):
 app = FastAPI(title="FridgeTrack API", version="1.0.0", lifespan=lifespan)
 
 class DynamicCORSMiddleware:
-    """CORS with no wildcard in accounts mode; evaluated per request so env changes apply."""
+    """CORS evaluated per request so env changes apply.
+
+    Public vhost deployment requires FRIDGETRACK_AUTH_MODE=accounts with an exact
+    FRIDGETRACK_AUTH_ORIGIN; off/token wildcard CORS is restricted to loopback Hosts.
+    """
 
     def __init__(self, inner_app: Any):
         self.app = inner_app
+
+    @staticmethod
+    def _is_loopback_host(host_header: str) -> bool:
+        host = host_header.strip().lower()
+        # Strip optional port and brackets (IPv6 literal), reject anything else.
+        if host.startswith("["):
+            bracket_end = host.find("]")
+            if bracket_end == -1:
+                return False
+            return host[1:bracket_end] == "::1" and (
+                bracket_end + 1 == len(host) or host[bracket_end + 1:].startswith(":")
+            )
+        host = host.split(":", 1)[0]
+        return host in ("localhost", "127.0.0.1", "::1")
 
     async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
         if scope.get("type") != "http":
@@ -175,7 +193,20 @@ class DynamicCORSMiddleware:
         headers = dict(scope.get("headers", []))
         origin = headers.get(b"origin", b"").decode("latin-1")
         mode = get_auth_mode()
-        allowed: str | None = "*" if mode != "accounts" else (get_auth_origin() or None)
+        host_header = headers.get(b"host", b"").decode("latin-1")
+        # TestClient uses Host: testserver for loopback-bound test apps.
+        loopback_host = self._is_loopback_host(host_header) or host_header.strip().lower() == "testserver"
+        configured_origin = get_auth_origin() or None
+        if mode == "accounts":
+            allowed: str | None = configured_origin
+        elif loopback_host:
+            # Self-hosted loopback dev/test (or loopback-bound app with no configured
+            # origin): wildcard reflection stays available only for loopback Hosts.
+            allowed = "*"
+        else:
+            # Non-loopback Host: no wildcard/reflection; require an exact configured
+            # FRIDGETRACK_AUTH_ORIGIN (public vhost must use FRIDGETRACK_AUTH_MODE=accounts).
+            allowed = configured_origin
         if allowed is None or (allowed != "*" and origin.rstrip("/") != allowed):
             # Never forward a disallowed preflight to the auth middleware (which
             # would return 401); browsers simply get no CORS grant.

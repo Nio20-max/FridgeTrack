@@ -1703,7 +1703,7 @@ def _safe_urlopen(url: str | urllib.request.Request, timeout: float = 10.0):
     if parsed.username or parsed.password:
         raise ValueError("url must not contain credentials")
     try:
-        parsed.port
+        port = parsed.port
     except ValueError as exc:
         raise ValueError("url has invalid port") from exc
     dev_localhost = (
@@ -1713,6 +1713,8 @@ def _safe_urlopen(url: str | urllib.request.Request, timeout: float = 10.0):
     )
     if parsed.scheme != "https" and not dev_localhost:
         raise ValueError("only https:// URLs are allowed")
+    if not dev_localhost and port not in (None, 443):
+        raise ValueError("url has non-default port")
     pinned_ip = _validate_safe_host(host, allow_insecure_localhost=dev_localhost)
     pin_state = _PinState(pinned_ip)
     opener = _build_opener(

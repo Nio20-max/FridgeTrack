@@ -43,6 +43,9 @@ import de.fridgetrack.app.model.AppSettings
 import de.fridgetrack.app.ui.theme.FridgeColors
 import kotlinx.coroutines.launch
 
+/** Mirrors backend/auth.py MIN_PASSWORD_LENGTH. */
+private const val MIN_PASSWORD_LENGTH = 10
+
 /**
  * Shown only when GET /api/auth/config reports auth_required=true (hosted tier).
  * On success the returned session token is saved into AppSettings.apiToken, which
@@ -68,6 +71,10 @@ fun LoginScreen(
         if (busy) return
         if (identifier.isBlank() || password.isBlank()) {
             error = context.getString(R.string.login_error_credentials)
+            return
+        }
+        if (password.length < MIN_PASSWORD_LENGTH) {
+            error = context.getString(R.string.login_error_password_length)
             return
         }
         busy = true

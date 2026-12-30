@@ -8,4 +8,5 @@
     <string name="login_server_settings">Server-Einstellungen</string>
     <string name="login_error_credentials">Anmeldung fehlgeschlagen. Bitte Zugangsdaten prüfen.</string>
     <string name="login_error_generic">Anmeldung fehlgeschlagen: %1$s</string>
+    <string name="login_error_password_length">Das Passwort muss mindestens 10 Zeichen lang sein.</string>
 </resources>

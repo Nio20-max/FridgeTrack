@@ -72,6 +72,7 @@ class FridgeRepository(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private val prefs: SharedPreferences? = context?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val tokenCipher: TokenCipher? = prefs?.let { TokenCipher(it) }
 
     private val _uiState = MutableStateFlow(
         FridgeUiState(settings = loadSettings())
@@ -91,15 +92,20 @@ class FridgeRepository(
         val p = prefs ?: return AppSettings()
         return AppSettings(
             serverUrl = p.getString(KEY_SERVER_URL, AppSettings().serverUrl) ?: AppSettings().serverUrl,
-            apiToken = p.getString(KEY_API_TOKEN, "") ?: ""
+            apiToken = tokenCipher?.loadToken().orEmpty()
         )
     }
 
     private fun saveSettings(settings: AppSettings) {
-        prefs?.edit()
-            ?.putString(KEY_SERVER_URL, settings.serverUrl)
-            ?.putString(KEY_API_TOKEN, settings.apiToken)
-            ?.apply()
+        val p = prefs ?: return
+        p.edit().putString(KEY_SERVER_URL, settings.serverUrl).apply()
+        if (settings.apiToken.isBlank()) {
+            tokenCipher?.clearToken()
+            // Ensure no legacy plaintext token survives.
+            p.edit().remove(KEY_API_TOKEN).apply()
+        } else {
+            tokenCipher?.saveToken(settings.apiToken)
+        }
     }
 
     private fun currentBase(): Pair<String, String> {
@@ -186,6 +192,34 @@ class FridgeRepository(
     fun setSessionToken(token: String) {
         val trimmed = token.trim()
         updateSettings(_uiState.value.settings.copy(apiToken = trimmed))
+    }
+
+    /**
+     * Revokes the current session on the backend (when authenticated) and clears
+     * the locally stored token. Local credentials are removed even if the
+     * server is unreachable, so a lost device never keeps a usable token.
+     */
+    fun logout(onComplete: (Result<Unit>) -> Unit = {}) {
+        val (base, token) = currentBase()
+        val shouldRevoke = _uiState.value.authRequired && token.isNotBlank()
+        scope.launch {
+            val result = if (shouldRevoke) {
+                apiClient.post(base, token, "/api/auth/logout", org.json.JSONObject()).map { }
+            } else {
+                Result.success(Unit)
+            }
+            val cleared = _uiState.value.settings.copy(apiToken = "")
+            saveSettings(cleared)
+            _uiState.update {
+                it.copy(
+                    settings = cleared,
+                    sessionExpired = true,
+                    connectionMode = ConnectionMode.OFFLINE,
+                    statusMessage = null
+                )
+            }
+            onComplete(result)
+        }
     }
 
     fun updateSettings(newSettings: AppSettings) {

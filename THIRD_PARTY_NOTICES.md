@@ -4,7 +4,7 @@ FridgeTrack is released under the [MIT License](LICENSE) (Copyright (c) 2026 Nio
 This file lists the notable open-source libraries and fonts used by the project, along with
 their licenses and upstream project links. Version constraints below reflect what is declared
 in `backend/requirements.txt`, `android/app/build.gradle.kts`, `android/build.gradle.kts`,
-and `web/index.html`; no versions are invented here.
+`web/index.html`, the vendored file headers, and `web/fonts.css`; no versions are invented here.
 
 ## Backend (Python)
 
@@ -56,14 +56,16 @@ Notes:
 
 ## Web PWA
 
-Loaded from CDNs in `web/index.html`.
+Self-hosted: `web/index.html` loads no CDN scripts and no Google Fonts stylesheet. All
+JavaScript and font files are vendored locally under `web/vendor/` and `web/fonts/`
+(referenced by `web/index.html` and `web/fonts.css`).
 
-| Library / Font | Version | License | Project |
-| --- | --- | --- | --- |
-| html5-qrcode | `2.3.8` (unpkg) | Apache-2.0 | https://github.com/mebjas/html5-qrcode |
-| qrcode-generator | `1.4.4` (jsDelivr) | MIT | https://github.com/kazuhikoarase/qrcode-generator |
-| Inter *(Google Fonts)* | not pinned | SIL Open Font License 1.1 | https://github.com/rsms/inter |
-| Plus Jakarta Sans *(Google Fonts)* | not pinned | SIL Open Font License 1.1 | https://github.com/tokotype/PlusJakartaSans |
+| Library / Font | Version | Local path | License / credit | Project |
+| --- | --- | --- | --- | --- |
+| html5-qrcode | `2.3.8` | `web/vendor/html5-qrcode.min.js` | Apache-2.0, minhazav@gmail.com | https://github.com/mebjas/html5-qrcode |
+| qrcode-generator | `1.4.4` | `web/vendor/qrcode.min.js` | MIT, Copyright (c) 2009 Kazuhiko Arase | https://github.com/kazuhikoarase/qrcode-generator |
+| Inter | not pinned | `web/fonts/inter-latin.woff2`, `web/fonts/inter-latin-ext.woff2` | SIL Open Font License 1.1, Inter Project Authors 2020 | https://github.com/rsms/inter |
+| Plus Jakarta Sans | not pinned | `web/fonts/plus-jakarta-sans-latin.woff2`, `web/fonts/plus-jakarta-sans-latin-ext.woff2` | SIL Open Font License 1.1, Plus Jakarta Sans Project Authors 2020 | https://github.com/tokotype/PlusJakartaSans |
 
 ## Shout-outs
 
