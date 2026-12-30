@@ -533,7 +533,10 @@ class FridgeRepository(
         val newQuantity = synchronized(shoppingQtyPending) {
             if (!shoppingQtyPending.add(itemId)) return
             val item = _uiState.value.shoppingList.firstOrNull { it.id == itemId }
-                ?: return@synchronized null
+                ?: run {
+                    shoppingQtyPending.remove(itemId)
+                    return@synchronized null
+                }
             val next = (item.quantity + delta).coerceAtLeast(1)
             if (next == item.quantity) {
                 shoppingQtyPending.remove(itemId)
