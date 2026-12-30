@@ -90,6 +90,18 @@ cd android
 The APK will be generated at `android/app/build/outputs/apk/debug/app-debug.apk`.
 Configure your server URL inside the app via **Settings (gear icon)**.
 
-## License
+## License & Credits
 
-[MIT](LICENSE)
+FridgeTrack itself is licensed under the [MIT License](LICENSE) (Copyright (c) 2026 Nio).
+
+### Third-party libraries
+
+The backend, Android app, and Web PWA build on open-source libraries and fonts — see
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for the full list of dependencies,
+their licenses, and upstream project links.
+
+### Shout-outs
+
+Big thanks to the maintainers and contributors of FastAPI, Jetpack Compose, CameraX, ML Kit,
+html5-qrcode, qrcode-generator, yt-dlp, and the wider open-source community — plus Open Food Facts,
+Open Beauty Facts, and Open Products Facts for their open product databases.

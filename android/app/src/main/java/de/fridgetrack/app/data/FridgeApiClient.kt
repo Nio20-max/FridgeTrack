@@ -13,15 +13,18 @@ import de.fridgetrack.app.model.ShoppingItem
 import de.fridgetrack.app.model.StorageLocation
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import org.json.JSONObject
 import java.net.URLEncoder
+import java.security.MessageDigest
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
@@ -35,6 +38,15 @@ class FridgeApiClient {
         .connectTimeout(2500, TimeUnit.MILLISECONDS)
         .readTimeout(5000, TimeUnit.MILLISECONDS)
         .writeTimeout(5000, TimeUnit.MILLISECONDS)
+        .build()
+
+    /** APK downloads follow redirects manually with a strict host allowlist. */
+    private val apkDownloadClient = OkHttpClient.Builder()
+        .connectTimeout(2500, TimeUnit.MILLISECONDS)
+        .readTimeout(30000, TimeUnit.MILLISECONDS)
+        .writeTimeout(5000, TimeUnit.MILLISECONDS)
+        .followRedirects(false)
+        .followSslRedirects(false)
         .build()
 
     private fun buildRequest(url: String, token: String): Request.Builder {
@@ -87,6 +99,94 @@ class FridgeApiClient {
     // -----------------------------------------------------------------------
     // Generic HTTP helpers (v1 compatible)
     // -----------------------------------------------------------------------
+
+    /** Minimal auth discovery payload returned by GET /api/auth/config. */
+    data class AuthConfig(
+        val authRequired: Boolean = false,
+        val loginEndpoint: String = "/api/auth/login",
+        val authMode: String = ""
+    )
+
+    /**
+     * Probes GET /api/auth/config to discover whether the configured backend
+     * requires interactive login (hosted tier).
+     *
+     * Missing endpoint / 404 (self-hosted legacy backend), network errors or
+     * malformed responses all resolve to authRequired=false so self-hosted
+     * users are never locked out by a failed probe.
+     */
+    suspend fun getAuthConfig(baseUrl: String, token: String = ""): Result<AuthConfig> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val cleanUrl = baseUrl.trimEnd('/')
+                val request = buildRequest("$cleanUrl/api/auth/config", token).get().build()
+                client.newCall(request).execute().use { response ->
+                    val text = response.body?.string().orEmpty()
+                    if (response.code == 404 || response.code == 405) {
+                        return@runCatching AuthConfig(authRequired = false)
+                    }
+                    if (!response.isSuccessful) {
+                        error("HTTP ${response.code}: ${text.take(200)}")
+                    }
+                    val obj = runCatching { JSONObject(text.trim()) }.getOrNull()
+                        ?: return@runCatching AuthConfig(authRequired = false)
+                    val required = when (val raw = obj.opt("auth_required")) {
+                        is Boolean -> raw
+                        is Number -> raw.toInt() != 0
+                        is String -> raw.trim().lowercase() in setOf("true", "1", "yes")
+                        else -> false
+                    }
+                    val mode = obj.optString("auth_mode", obj.optString("mode", ""))
+                        .trim().lowercase()
+                    val login = obj.optString("login_endpoint", "").trim()
+                        .ifBlank { "/api/auth/login" }
+                    // Interactive account login is only offered in accounts mode.
+                    // In token mode auth_required=true (API needs a Bearer token),
+                    // but the user configures that token in settings — no login form.
+                    val interactiveLogin = when (mode) {
+                        "accounts" -> true
+                        "token", "off" -> false
+                        else -> required // legacy backend without auth_mode
+                    }
+                    AuthConfig(
+                        authRequired = interactiveLogin,
+                        loginEndpoint = login,
+                        authMode = mode
+                    )
+                }
+            }
+        }
+
+    /**
+     * Exchanges username/email + password for a session token at the discovered
+     * login endpoint. Accepts common token field names (token, access_token, session_token).
+     */
+    suspend fun login(
+        baseUrl: String,
+        loginEndpoint: String,
+        identifier: String,
+        password: String
+    ): Result<String> {
+        val path = when {
+            loginEndpoint.startsWith("http://", ignoreCase = true) ||
+                loginEndpoint.startsWith("https://", ignoreCase = true) -> loginEndpoint
+            loginEndpoint.startsWith("/") -> loginEndpoint
+            else -> "/$loginEndpoint"
+        }
+        val payload = JSONObject().apply {
+            put("email", identifier.trim())
+            put("username", identifier.trim())
+            put("password", password)
+        }
+        return post(baseUrl, "", path, payload).map { body ->
+            val obj = runCatching { JSONObject(body.trim()) }.getOrNull() ?: error("Ungültige Antwort vom Server")
+            val token = listOf("token", "access_token", "session_token")
+                .mapNotNull { obj.optString(it, "").takeIf { v -> v.isNotBlank() && v != JSONObject.NULL.toString() } }
+                .firstOrNull()
+                ?: error("Kein Session-Token in der Antwort")
+            token
+        }
+    }
 
     suspend fun checkHealth(baseUrl: String, token: String): Boolean =
         execute(baseUrl, token, "GET", "/api/health").isSuccess
@@ -659,67 +759,257 @@ class FridgeApiClient {
         val versionCode: Int = 0,
         val versionName: String = "",
         val apkUrl: String = "",
-        val changelog: String = ""
+        val changelog: String = "",
+        val sha256: String = ""
     )
 
     suspend fun checkLatestApp(baseUrl: String, token: String): Result<AppRelease> =
-        get(baseUrl, token, "/api/app/latest").map { body ->
-            val obj = JSONObject(body.trim())
-            AppRelease(
-                versionCode = obj.optInt("version_code", 0),
-                versionName = obj.optString("version_name", ""),
-                apkUrl = obj.optString("apk_url", ""),
-                changelog = obj.optString("changelog", "")
-            )
-        }
+        get(baseUrl, token, "/api/app/latest").map { parseAppRelease(it) }
 
-    /** Resolves a relative apk_url (e.g. /api/app/latest.apk) against the backend base URL. */
+    /**
+     * Queries GitHub Releases directly as an alternative to the backend proxy.
+     * Public repository — no token is sent. Parses tag_name/name/body and the
+     * first HTTPS .apk asset's browser_download_url into the same shape as
+     * /api/app/latest.
+     */
+    suspend fun checkLatestAppFromGitHub(): Result<AppRelease> = withContext(Dispatchers.IO) {
+        runCatching {
+            val request = Request.Builder()
+                .url(GITHUB_LATEST_RELEASE_URL)
+                .header("User-Agent", GITHUB_USER_AGENT)
+                .header("Accept", "application/vnd.github+json")
+                .get()
+                .build()
+            client.newCall(request).execute().use { response ->
+                val text = response.body?.string().orEmpty()
+                if (!response.isSuccessful) error("HTTP ${response.code}: ${text.take(200)}")
+                parseGitHubRelease(text)
+            }
+        }
+    }
+
+    private fun parseAppRelease(body: String): AppRelease {
+        val obj = JSONObject(body.trim())
+        return AppRelease(
+            versionCode = obj.optInt("version_code", 0),
+            versionName = obj.optString("version_name", ""),
+            apkUrl = obj.optString("apk_url", ""),
+            changelog = obj.optString("changelog", ""),
+            sha256 = obj.optString("sha256", "")
+        )
+    }
+
+    private fun parseGitHubRelease(body: String): AppRelease {
+        val obj = JSONObject(body.trim())
+        val tag = obj.optString("tag_name", "").trim()
+        val title = obj.optString("name", "").trim()
+        val versionName = tag.removePrefix("v").removePrefix("V").ifBlank { title }
+        require(versionName.isNotBlank()) { "GitHub Release ohne Version" }
+        val versionCode = run {
+            val plain = tag.removePrefix("v").removePrefix("V")
+            val trailingCode = Regex("(?:-|\bcode)(\\d+)$", RegexOption.IGNORE_CASE)
+                .find(tag)?.groupValues?.get(1)
+            when {
+                plain.toIntOrNull() != null -> plain.toInt()
+                trailingCode != null -> trailingCode.toInt()
+                else -> {
+                    val parts = Regex("\\d+").findAll(tag).map { it.value.toInt() }.toList()
+                    when {
+                        parts.size >= 3 -> parts[0] * 10000 + parts[1] * 100 + parts[2]
+                        parts.isNotEmpty() -> parts.joinToString("").toIntOrNull() ?: 0
+                        else -> 0
+                    }
+                }
+            }
+        }
+        val assets = obj.optJSONArray("assets") ?: JSONArray()
+        var apkUrl = ""
+        var sha256 = ""
+        for (i in 0 until assets.length()) {
+            val asset = assets.optJSONObject(i) ?: continue
+            val name = asset.optString("name", "")
+            val downloadUrl = asset.optString("browser_download_url", "").trim()
+            if (name.endsWith(".apk", ignoreCase = true) && isSafeHttpsApkUrl(downloadUrl)) {
+                apkUrl = downloadUrl
+                val digest = asset.optString("digest", "").trim()
+                if (digest.startsWith("sha256:", ignoreCase = true)) {
+                    sha256 = digest.substring(7).lowercase()
+                }
+                break
+            }
+        }
+        require(apkUrl.isNotBlank()) { "GitHub Release enthält keine APK-Asset" }
+        return AppRelease(
+            versionCode = versionCode,
+            versionName = versionName,
+            apkUrl = apkUrl,
+            changelog = obj.optString("body", "").trim(),
+            sha256 = sha256
+        )
+    }
+
+    /** Only HTTPS links on trusted GitHub release hosts are accepted for APK assets. */
+    private fun isSafeHttpsApkUrl(url: String): Boolean {
+        val parsed = runCatching { url.toHttpUrl() }.getOrNull() ?: return false
+        if (!parsed.scheme.equals("https", ignoreCase = true)) return false
+        val host = parsed.host.lowercase()
+        return host == GITHUB_DOWNLOAD_HOST ||
+            host.endsWith(".$GITHUB_DOWNLOAD_HOST") ||
+            host == GITHUB_OBJECTS_HOST
+    }
+
+    /** Resolves a relative apk_url (legacy /api/app/latest.apk) against the backend base URL. */
     fun resolveApkUrl(baseUrl: String, apkUrl: String): String {
         val trimmed = apkUrl.trim()
         if (trimmed.isEmpty()) return ""
-        if (trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true)) {
-            return trimmed
+        if (trimmed.startsWith("https://", ignoreCase = true)) {
+            // Absolute HTTPS URLs (e.g. GitHub release asset downloads) are used as-is,
+            // but only from GitHub release hosts to avoid arbitrary redirect targets.
+            val host = runCatching { java.net.URI(trimmed).host }.getOrNull().orEmpty()
+            return if (host.equals(GITHUB_DOWNLOAD_HOST, ignoreCase = true) ||
+                host.endsWith(".$GITHUB_DOWNLOAD_HOST", ignoreCase = true) ||
+                host.equals(GITHUB_OBJECTS_HOST, ignoreCase = true)
+            ) trimmed else ""
         }
+        // Plain http:// absolute URLs are rejected unless explicitly configured.
+        if (trimmed.startsWith("http://", ignoreCase = true)) return ""
         val cleanBase = baseUrl.trim().trimEnd('/')
+        if (!cleanBase.startsWith("https://", ignoreCase = true) &&
+            !cleanBase.startsWith("http://", ignoreCase = true)
+        ) return ""
         return if (trimmed.startsWith("/")) "$cleanBase$trimmed" else "$cleanBase/$trimmed"
     }
 
+    /**
+     * Downloads an APK with strict redirect validation and mandatory SHA-256 verification.
+     *
+     * Redirects are never followed automatically: only same-origin redirects or redirects
+     * to trusted HTTPS GitHub release hosts are permitted. If [expectedSha256] is non-blank,
+     * the downloaded file's SHA-256 must match (plain hex or "sha256:<hex>"), otherwise
+     * the file is deleted and the call fails closed.
+     */
     suspend fun downloadApk(
         url: String,
         destFile: File,
+        expectedSha256: String? = null,
         onProgress: suspend (Int) -> Unit = {}
     ): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
             require(url.isNotBlank()) { "Keine APK-URL vorhanden" }
+            val expectedHex = normalizeSha256(expectedSha256)
+            require(expectedHex != null) {
+                "Kein gültiger SHA-256-Prüfwert für das Update vorhanden – Installation abgebrochen"
+            }
             destFile.parentFile?.mkdirs()
-            val request = Request.Builder().url(url).get().build()
-            client.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) error("HTTP ${response.code} beim APK-Download")
-                val body = response.body ?: error("Leere APK-Antwort")
-                val total = body.contentLength()
-                var downloaded = 0L
-                body.byteStream().use { input ->
-                    FileOutputStream(destFile).use { output ->
-                        val buffer = ByteArray(8192)
-                        var read: Int
-                        while (input.read(buffer).also { read = it } != -1) {
-                            output.write(buffer, 0, read)
-                            downloaded += read
-                            if (total > 0) {
-                                val pct = ((downloaded * 100) / total).toInt().coerceIn(0, 100)
-                                withContext(Dispatchers.Main) { onProgress(pct) }
+            var currentUrl = url
+            var downloadedBytes: File? = null
+            try {
+                for (hop in 0..MAX_APK_REDIRECTS) {
+                    val origin = parseApkOrigin(url)
+                    require(origin != null) { "Ungültige APK-URL" }
+                    require(isAllowedApkRedirectTarget(currentUrl, origin)) {
+                        "APK-Download zu unsicherem Host umgeleitet – Installation abgebrochen"
+                    }
+                    val request = Request.Builder()
+                        .url(currentUrl)
+                        .header("User-Agent", GITHUB_USER_AGENT)
+                        .get()
+                        .build()
+                    apkDownloadClient.newCall(request).execute().use { response ->
+                        if (response.isRedirect) {
+                            val location = response.header("Location").orEmpty().trim()
+                            require(location.isNotBlank()) { "Umleitung ohne Ziel beim APK-Download" }
+                            currentUrl = currentUrl.toHttpUrl().resolve(location)?.toString()
+                                ?: error("Ungültiges Umleitungsziel beim APK-Download")
+                            return@use
+                        }
+                        if (!response.isSuccessful) error("HTTP ${response.code} beim APK-Download")
+                        val body = response.body ?: error("Leere APK-Antwort")
+                        val total = body.contentLength()
+                        var downloaded = 0L
+                        body.byteStream().use { input ->
+                            FileOutputStream(destFile).use { output ->
+                                val buffer = ByteArray(8192)
+                                var read: Int
+                                while (input.read(buffer).also { read = it } != -1) {
+                                    output.write(buffer, 0, read)
+                                    downloaded += read
+                                    if (total > 0) {
+                                        val pct = ((downloaded * 100) / total).toInt().coerceIn(0, 100)
+                                        withContext(Dispatchers.Main) { onProgress(pct) }
+                                    }
+                                }
                             }
                         }
+                        downloadedBytes = destFile
                     }
+                    if (downloadedBytes != null) break
+                    require(hop < MAX_APK_REDIRECTS) { "Zu viele Umleitungen beim APK-Download" }
                 }
+                val file = downloadedBytes ?: error("APK-Download fehlgeschlagen")
+                require(file.length() > 0) { "APK-Datei ist leer" }
+                val actualHex = sha256Of(file)
+                require(actualHex.equals(expectedHex, ignoreCase = true)) {
+                    "SHA-256-Prüfung fehlgeschlagen: APK entspricht nicht dem veröffentlichten Prüfwert – Installation abgebrochen"
+                }
+                withContext(Dispatchers.Main) { onProgress(100) }
+                file
+            } catch (err: Throwable) {
+                runCatching { destFile.delete() }
+                throw err
             }
-            require(destFile.length() > 0) { "APK-Datei ist leer" }
-            withContext(Dispatchers.Main) { onProgress(100) }
-            destFile
         }
     }
 
+    private data class ApkOrigin(val scheme: String, val host: String, val port: Int)
+
+    private fun parseApkOrigin(rawUrl: String): ApkOrigin? {
+        val parsed = runCatching { rawUrl.toHttpUrl() }.getOrNull() ?: return null
+        return ApkOrigin(parsed.scheme, parsed.host, parsed.port)
+    }
+
+    /** Same-origin redirects, or HTTPS redirects to GitHub release asset hosts. */
+    private fun isAllowedApkRedirectTarget(rawUrl: String, origin: ApkOrigin): Boolean {
+        val parsed = runCatching { rawUrl.toHttpUrl() }.getOrNull() ?: return false
+        if (parsed.scheme.equals(origin.scheme, ignoreCase = true) &&
+            parsed.host.equals(origin.host, ignoreCase = true) &&
+            parsed.port == origin.port
+        ) return true
+        if (!parsed.scheme.equals("https", ignoreCase = true)) return false
+        val host = parsed.host.lowercase()
+        return host == GITHUB_DOWNLOAD_HOST ||
+            host.endsWith(".$GITHUB_DOWNLOAD_HOST") ||
+            host == GITHUB_OBJECTS_HOST
+    }
+
+    /** Extracts a lowercase 64-char hex digest from "sha256:<hex>" or plain hex. */
+    private fun normalizeSha256(raw: String?): String? {
+        if (raw == null) return null
+        var hex = raw.trim()
+        if (hex.startsWith("sha256:", ignoreCase = true)) hex = hex.substring(7).trim()
+        return if (Regex("^[0-9a-fA-F]{64}$").matches(hex)) hex.lowercase() else null
+    }
+
+    private fun sha256Of(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        FileInputStream(file).use { input ->
+            val buffer = ByteArray(8192)
+            var read: Int
+            while (input.read(buffer).also { read = it } != -1) {
+                digest.update(buffer, 0, read)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
     companion object {
+        private const val GITHUB_LATEST_RELEASE_URL =
+            "https://api.github.com/repos/Nio20-max/FridgeTrack/releases/latest"
+        private const val GITHUB_DOWNLOAD_HOST = "github.com"
+        private const val GITHUB_OBJECTS_HOST = "objects.githubusercontent.com"
+        private const val GITHUB_USER_AGENT = "FridgeTrack-Android/1.0"
+        private const val MAX_APK_REDIRECTS = 5
+
         fun formatAmount(qty: Double, unit: String): String {
             val number = if (qty == qty.toLong().toDouble()) qty.toLong().toString()
             else String.format(java.util.Locale.GERMANY, "%.1f", qty)

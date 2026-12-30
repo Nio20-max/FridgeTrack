@@ -6,8 +6,11 @@ import asyncio
 import gzip
 import html as html_lib
 import json
+import os
 import re
 import shutil
+import socket
+import ipaddress
 import sqlite3
 import subprocess
 import urllib.error
@@ -209,7 +212,7 @@ def _request_openfoodfacts(url: str) -> tuple[Optional[dict[str, Any]], bool]:
         headers={"User-Agent": OPEN_FOOD_FACTS_USER_AGENT},
     )
     try:
-        with urllib.request.urlopen(req, timeout=OPEN_FOOD_FACTS_TIMEOUT) as resp:
+        with _safe_urlopen(req, timeout=OPEN_FOOD_FACTS_TIMEOUT) as resp:
             if resp.status == 404:
                 return None, False
             if resp.status != 200:
@@ -1414,7 +1417,96 @@ def _decode_http_body(raw: bytes, content_encoding: Optional[str], charset: Opti
     return raw.decode("utf-8", errors="replace")
 
 
-def _fetch_recipe_html_sync(url: str) -> str:
+_PRIVATE_NETWORKS = [
+    ipaddress.ip_network("10.0.0.0/8"),
+    ipaddress.ip_network("172.16.0.0/12"),
+    ipaddress.ip_network("192.168.0.0/16"),
+    ipaddress.ip_network("127.0.0.0/8"),
+    ipaddress.ip_network("169.254.0.0/16"),
+    ipaddress.ip_network("0.0.0.0/32"),
+    ipaddress.ip_network("::1/128"),
+    ipaddress.ip_network("fc00::/7"),
+    ipaddress.ip_network("fe80::/10"),
+]
+
+
+def _is_safe_ip(ip: str) -> bool:
+    try:
+        addr = ipaddress.ip_address(ip)
+    except ValueError:
+        return False
+    if not addr.is_global:
+        return False
+    for net in _PRIVATE_NETWORKS:
+        if addr in net:
+            return False
+    return True
+
+
+# Injectable seams for hermetic tests (production defaults are the real libc/OpenerDirector).
+_resolve_addrinfo = socket.getaddrinfo
+_build_opener = urllib.request.build_opener
+
+
+def _validate_safe_host(host: str, *, error_type: type[Exception] = ValueError) -> None:
+    lowered = host.lower().strip("[]")
+    if lowered in ("localhost", "metadata.google.internal") or lowered.endswith(".local"):
+        raise error_type("hostname not allowed")
+    # Literal IP: validate directly without DNS
+    try:
+        ipaddress.ip_address(lowered)
+    except ValueError:
+        pass
+    else:
+        if not _is_safe_ip(lowered):
+            raise error_type("host resolves to non-global address")
+        return
+    try:
+        infos = _resolve_addrinfo(host, None)
+    except socket.gaierror as exc:
+        raise error_type(f"DNS resolution failed: {exc}") from exc
+    if not infos:
+        raise error_type("host did not resolve")
+    for info in infos:
+        ip = info[4][0]
+        if not _is_safe_ip(ip):
+            raise error_type("host resolves to non-global address")
+
+
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        # Re-validate every hop
+        parsed = urllib.parse.urlparse(newurl)
+        if parsed.scheme not in ("http", "https"):
+            raise urllib.error.URLError("redirect to disallowed scheme")
+        host = parsed.hostname
+        if not host:
+            raise urllib.error.URLError("redirect without host")
+        # scheme/credential/private-hostname checks equivalent to models._validate_import_url
+        if parsed.username or parsed.password:
+            raise urllib.error.URLError("redirect URL contains credentials")
+        _validate_safe_host(host, error_type=urllib.error.URLError)
+        if len(req.redirect_dict) >= 3:  # type: ignore[attr-defined]
+            raise urllib.error.URLError("too many redirects")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _safe_urlopen(url: str | urllib.request.Request, timeout: float = 10.0):
+    if isinstance(url, urllib.request.Request):
+        req = url
+        url_str = req.full_url
+    else:
+        url_str = url
+    parsed = urllib.parse.urlparse(url_str)
+    host = parsed.hostname
+    if not host:
+        raise ValueError("missing host")
+    if parsed.username or parsed.password:
+        raise ValueError("url must not contain credentials")
+    _validate_safe_host(host)
+    opener = _build_opener(_SafeRedirectHandler, urllib.request.ProxyHandler({}))
+    if isinstance(url, urllib.request.Request):
+        return opener.open(req, timeout=timeout)
     req = urllib.request.Request(
         url,
         headers={
@@ -1424,14 +1516,36 @@ def _fetch_recipe_html_sync(url: str) -> str:
             "Accept-Encoding": "gzip, deflate",
         },
     )
-    with urllib.request.urlopen(req, timeout=10.0) as resp:
-        raw = resp.read()
+    return opener.open(req, timeout=timeout)
+
+
+def _fetch_recipe_html_sync(url: str) -> str:
+    MAX_BYTES = 2 * 1024 * 1024
+    with _safe_urlopen(url, timeout=10.0) as resp:
+        cl = resp.headers.get("Content-Length")
+        if cl is not None:
+            try:
+                cl_int = int(cl)
+            except (TypeError, ValueError):
+                cl_int = None
+            if cl_int is not None and cl_int > MAX_BYTES:
+                raise ValueError("response too large")
+        raw = resp.read(MAX_BYTES + 1)
+        if len(raw) > MAX_BYTES:
+            raise ValueError("response too large")
         headers = resp.headers
-    return _decode_http_body(
+    # bound decompression ratio (decoded size vs compressed wire size)
+    decoded = _decode_http_body(
         raw,
         getattr(headers, "get", lambda _k, default=None: default)("Content-Encoding"),
         getattr(headers, "get_content_charset", lambda: None)(),
     )
+    decoded_len = len(decoded.encode("utf-8", "replace"))
+    if decoded_len > MAX_BYTES or (
+        raw and decoded_len > max(1024, len(raw)) * 20
+    ):
+        raise ValueError("decompression ratio too large")
+    return decoded
 
 
 async def import_recipe_from_url(url: str) -> dict[str, Any]:
@@ -1491,8 +1605,15 @@ def _clean_instagram_caption(raw: str) -> str:
     return "\n".join(lines)
 
 
+_YT_DLP_URL_RE = re.compile(r"^https://(www\.)?instagram\.com/(reel|reels|p)/[A-Za-z0-9_-]+/?$")
+
+
 def _yt_dlp_instagram_metadata(url: str) -> Optional[dict[str, Any]]:
     """Strategy 1: yt-dlp JSON metadata (no media download)."""
+    if os.environ.get("FRIDGETRACK_DISABLE_YTDLP", "").strip().lower() in ("1", "true", "yes", "on"):
+        return None
+    if not _YT_DLP_URL_RE.fullmatch(url or ""):
+        return None
     yt_dlp = shutil.which("yt-dlp")
     if not yt_dlp:
         return None
@@ -1500,11 +1621,15 @@ def _yt_dlp_instagram_metadata(url: str) -> Optional[dict[str, Any]]:
         proc = subprocess.run(
             [
                 yt_dlp,
+                "--no-config",
+                "--ignore-config",
+                "--simulate",
+                "--no-playlist",
                 "--dump-single-json",
                 "--no-download",
                 "--no-warnings",
                 "--socket-timeout",
-                "15",
+                "10",
                 url,
             ],
             capture_output=True,
@@ -1549,7 +1674,7 @@ def _embed_instagram_metadata(url: str) -> dict[str, Any]:
     embed_url = f"https://www.instagram.com/{folder}/{shortcode}/embed/captioned/"
 
     req = urllib.request.Request(embed_url, headers=_INSTAGRAM_BROWSER_HEADERS)
-    with urllib.request.urlopen(req, timeout=15.0) as resp:
+    with _safe_urlopen(req, timeout=10.0) as resp:
         raw = resp.read()
         headers = resp.headers
     page = _decode_http_body(
