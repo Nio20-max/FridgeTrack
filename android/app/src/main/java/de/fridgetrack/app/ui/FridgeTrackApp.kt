@@ -268,6 +268,7 @@ fun FridgeTrackApp(
                     EinkaufScreen(
                         shoppingList = state.shoppingList,
                         onToggleItem = repo::toggleShoppingItem,
+                        onAdjustQuantity = repo::adjustShoppingQuantity,
                         onAddItem = { name -> repo.addShoppingItem(name) },
                         onRemoveItem = repo::removeShoppingItem,
                         onCompleteTrip = repo::completeShoppingTrip

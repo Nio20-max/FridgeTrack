@@ -525,6 +525,29 @@ class FridgeRepository(
         }
     }
 
+    fun adjustShoppingQuantity(itemId: String, delta: Int) {
+        val item = _uiState.value.shoppingList.firstOrNull { it.id == itemId } ?: return
+        val newQuantity = (item.quantity + delta).coerceAtLeast(1)
+        if (newQuantity == item.quantity) return
+        _uiState.update { state ->
+            state.copy(
+                shoppingList = state.shoppingList.map {
+                    if (it.id == itemId) it.copy(quantity = newQuantity) else it
+                }
+            )
+        }
+        if (isLive() && itemId.toIntOrNull() != null) {
+            val (base, token) = currentBase()
+            scope.launch {
+                apiClient.updateShoppingQuantity(base, token, itemId, newQuantity)
+                    .onFailure {
+                        setStatus("Menge konnte nicht gespeichert werden: ${it.message ?: "Unbekannter Fehler"}")
+                        refreshConnection()
+                    }
+            }
+        }
+    }
+
     fun addShoppingItem(name: String, category: String = "Sonstiges", quantity: Int = 1, unit: String = "Stk") {
         if (name.isBlank()) return
         val newItem = ShoppingItem(

@@ -16,6 +16,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.ShoppingCart
 import androidx.compose.material.icons.filled.ShoppingCartCheckout
 import androidx.compose.material3.Button
@@ -50,6 +51,7 @@ import de.fridgetrack.app.ui.theme.FridgeColors
 fun EinkaufScreen(
     shoppingList: List<ShoppingItem>,
     onToggleItem: (String) -> Unit,
+    onAdjustQuantity: (String, Int) -> Unit,
     onAddItem: (String) -> Unit,
     onRemoveItem: (String) -> Unit,
     onCompleteTrip: () -> Unit,
@@ -161,6 +163,32 @@ fun EinkaufScreen(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(
+                                onClick = { onAdjustQuantity(item.id, -1) },
+                                enabled = item.quantity > 1
+                            ) {
+                                Icon(
+                                    Icons.Default.Remove,
+                                    contentDescription = "Menge verringern",
+                                    tint = if (item.quantity > 1) FridgeColors.MagentaExpired
+                                    else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
+                                )
+                            }
+                            Text(
+                                text = "${item.quantity}",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 2.dp)
+                            )
+                            IconButton(onClick = { onAdjustQuantity(item.id, 1) }) {
+                                Icon(
+                                    Icons.Default.Add,
+                                    contentDescription = "Menge erhöhen",
+                                    tint = FridgeColors.TealFresh
+                                )
+                            }
                         }
                         IconButton(onClick = { onRemoveItem(item.id) }) {
                             Icon(

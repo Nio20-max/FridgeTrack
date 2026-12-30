@@ -418,6 +418,16 @@ class FridgeApiClient {
             }
         )
 
+    suspend fun updateShoppingQuantity(
+        baseUrl: String,
+        token: String,
+        id: String,
+        quantity: Int
+    ): Result<String> = put(
+        baseUrl, token, "/api/shopping/$id",
+        JSONObject().apply { put("quantity", quantity.coerceAtLeast(1)) }
+    )
+
     suspend fun postReceipt(baseUrl: String, token: String, receipt: Receipt): Boolean {
         val receiptDate = runCatching {
             LocalDate.parse(receipt.dateLabel, DateTimeFormatter.ofPattern("dd.MM.yyyy")).toString()
