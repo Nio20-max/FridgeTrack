@@ -1,0 +1,75 @@
+# Third-Party Notices & Credits
+
+FridgeTrack is released under the [MIT License](LICENSE) (Copyright (c) 2026 Nio).
+This file lists the notable open-source libraries and fonts used by the project, along with
+their licenses and upstream project links. Version constraints below reflect what is declared
+in `backend/requirements.txt`, `android/app/build.gradle.kts`, `android/build.gradle.kts`,
+and `web/index.html`; no versions are invented here.
+
+## Backend (Python)
+
+Declared in `backend/requirements.txt`.
+
+| Library | Declared version | License | Project |
+| --- | --- | --- | --- |
+| FastAPI | `>=0.115.0` | MIT | https://github.com/fastapi/fastapi |
+| Uvicorn (`uvicorn[standard]`) | `>=0.32.0` | BSD-3-Clause | https://github.com/encode/uvicorn |
+| Pydantic | `>=2.9.0` | MIT | https://github.com/pydantic/pydantic |
+| Starlette *(transitive via FastAPI)* | — | BSD-3-Clause | https://github.com/encode/starlette |
+| httpx | `>=0.27.0` | BSD-3-Clause | https://github.com/encode/httpx |
+| pytest | `>=8.0.0` | MIT | https://github.com/pytest-dev/pytest |
+
+Optional external CLI used by the Instagram Reel recipe importer (documented in `README.md`
+and invoked via `shutil.which("yt-dlp")` in `backend/services.py`; not a Python requirement):
+
+| Tool | Version | License | Project |
+| --- | --- | --- | --- |
+| yt-dlp | not pinned | Unlicense | https://github.com/yt-dlp/yt-dlp |
+
+## Android (Kotlin / Gradle)
+
+Declared in `android/build.gradle.kts` (build plugins) and `android/app/build.gradle.kts`.
+All AndroidX / Jetpack Compose artifacts are Apache-2.0 (as declared in their published POMs).
+
+| Library / Plugin | Declared version | License | Project |
+| --- | --- | --- | --- |
+| Android Gradle Plugin (`com.android.application`) | `8.11.1` | Apache-2.0 | https://developer.android.com/tools |
+| Kotlin (`org.jetbrains.kotlin.android`, `org.jetbrains.kotlin.plugin.compose`) | `2.2.20` | Apache-2.0 | https://github.com/JetBrains/kotlin |
+| Jetpack Compose BOM (`androidx.compose:compose-bom`) | `2025.12.00` | Apache-2.0 | https://developer.android.com/jetpack/compose |
+| Jetpack Compose UI (`ui`, `ui-graphics`, `ui-tooling-preview`, `ui-tooling`, `ui-test-manifest`) | BOM-managed | Apache-2.0 | https://developer.android.com/jetpack/compose |
+| Material 3 (`androidx.compose.material3:material3`) | BOM-managed | Apache-2.0 | https://developer.android.com/jetpack/compose/material |
+| Material Icons Extended (`androidx.compose.material:material-icons-extended`) | BOM-managed | Apache-2.0 | https://developer.android.com/jetpack/compose |
+| Navigation Compose (`androidx.navigation:navigation-compose`) | `2.8.5` | Apache-2.0 | https://developer.android.com/jetpack/compose/navigation |
+| Lifecycle (`lifecycle-runtime-ktx`, `lifecycle-runtime-compose`) | `2.8.7` | Apache-2.0 | https://developer.android.com/jetpack/androidx/releases/lifecycle |
+| Activity Compose (`androidx.activity:activity-compose`) | `1.10.0` | Apache-2.0 | https://developer.android.com/jetpack/androidx/releases/activity |
+| Core KTX (`androidx.core:core-ktx`) | `1.15.0` | Apache-2.0 | https://developer.android.com/jetpack/androidx/releases/core |
+| CameraX (`camera-core`, `camera-camera2`, `camera-lifecycle`, `camera-view`) | `1.4.1` | Apache-2.0 *(see note)* | https://developer.android.com/media/camera/camerax |
+| OkHttp (`com.squareup.okhttp3:okhttp`) | `4.12.0` | Apache-2.0 | https://github.com/square/okhttp |
+| ML Kit Barcode Scanning (`com.google.mlkit:barcode-scanning`) | `17.3.0` | ML Kit Terms of Service | https://developers.google.com/ml-kit/vision/barcode-scanning |
+| ML Kit Text Recognition (`com.google.mlkit:text-recognition`) | `16.0.1` | ML Kit Terms of Service | https://developers.google.com/ml-kit/vision/text-recognition/v2 |
+
+Notes:
+- CameraX POMs additionally declare a **BSD License** for bundled `libyuv` components
+  (https://chromium.googlesource.com/libyuv/libyuv/).
+- ML Kit dependencies declare "ML Kit Terms of Service" (https://developers.google.com/ml-kit/terms)
+  in their published POMs rather than a single OSI license identifier.
+
+## Web PWA
+
+Loaded from CDNs in `web/index.html`.
+
+| Library / Font | Version | License | Project |
+| --- | --- | --- | --- |
+| html5-qrcode | `2.3.8` (unpkg) | Apache-2.0 | https://github.com/mebjas/html5-qrcode |
+| qrcode-generator | `1.4.4` (jsDelivr) | MIT | https://github.com/kazuhikoarase/qrcode-generator |
+| Inter *(Google Fonts)* | not pinned | SIL Open Font License 1.1 | https://github.com/rsms/inter |
+| Plus Jakarta Sans *(Google Fonts)* | not pinned | SIL Open Font License 1.1 | https://github.com/tokotype/PlusJakartaSans |
+
+## Shout-outs
+
+Huge thanks to the maintainers and contributors of FastAPI, Uvicorn, Pydantic, Starlette,
+httpx, pytest, yt-dlp, Kotlin, Jetpack Compose, Material 3, CameraX, ML Kit, Navigation,
+Lifecycle, OkHttp, html5-qrcode, qrcode-generator, Inter, Plus Jakarta Sans, and the wider
+open-source Android, Python, and web communities. Your work makes self-hosted projects like
+FridgeTrack possible — and thanks to Open Food Facts, Open Beauty Facts, and Open Products Facts
+for their open product databases used by the barcode lookup.
