@@ -294,6 +294,24 @@ class AuthMiddleware:
             await self.app(scope, receive, send)
             return
 
+        # Defense in depth: public account-auth endpoints issue/accept credentials
+        # but were exempt from the Origin check below because they return early.
+        # In accounts mode with a configured allowed origin, reject cross-origin
+        # browser state-changing requests before the public-prefix bypass.
+        # Non-browser clients (no Origin header) are unaffected.
+        if mode == "accounts":
+            allowed_origin = get_auth_origin()
+            if (
+                allowed_origin
+                and scope.get("method", "").upper() not in ("GET", "HEAD", "OPTIONS")
+                and path in ("/api/auth/register", "/api/auth/login")
+            ):
+                request = Request(scope, receive)
+                origin = request.headers.get("origin")
+                if origin is not None and origin.rstrip("/") != allowed_origin:
+                    await self._forbidden(send)
+                    return
+
         if _is_public_api_path(path):
             await self.app(scope, receive, send)
             return

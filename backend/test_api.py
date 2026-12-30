@@ -3459,6 +3459,100 @@ def test_h4_non_loopback_host_off_mode_never_reflects_origin(auth_client: TestCl
     assert local.headers.get("access-control-allow-origin") == "https://evil.example"
 
 
+def test_auth_accounts_public_auth_endpoints_enforce_origin(auth_client: TestClient, monkeypatch):
+    """Regression: /api/auth/register and /api/auth/login must fail closed on
+    mismatched Origin in accounts mode (they are public prefixes but still
+    state-changing credential endpoints). Non-browser clients without Origin
+    must keep working."""
+    monkeypatch.setenv("FRIDGETRACK_AUTH_MODE", "accounts")
+    monkeypatch.setenv("FRIDGETRACK_AUTH_ORIGIN", "https://fridgetrack.duckdns.org")
+
+    # Mismatched Origin -> 403 (fail closed) for register and login
+    bad_reg = auth_client.post(
+        "/api/auth/register",
+        json={"username": "evilreg", "password": "EvilPass123"},
+        headers={"Origin": "https://evil.example"},
+    )
+    assert bad_reg.status_code == 403
+    assert bad_reg.json() == {"detail": "Origin not allowed"}
+
+    bad_login = auth_client.post(
+        "/api/auth/login",
+        json={"username": "nobody", "password": "WrongPass123"},
+        headers={"Origin": "https://evil.example"},
+    )
+    assert bad_login.status_code == 403
+    assert bad_login.json() == {"detail": "Origin not allowed"}
+
+    # Matching Origin -> works normally
+    good_reg = auth_client.post(
+        "/api/auth/register",
+        json={"username": "alice", "password": "AlicePass123"},
+        headers={"Origin": "https://fridgetrack.duckdns.org"},
+    )
+    assert good_reg.status_code == 201
+    assert good_reg.json()["username"] == "alice"
+    assert good_reg.json()["access_token"]
+
+    good_login = auth_client.post(
+        "/api/auth/login",
+        json={"username": "alice", "password": "AlicePass123"},
+        headers={"Origin": "https://fridgetrack.duckdns.org"},
+    )
+    assert good_login.status_code == 200
+    assert good_login.json()["access_token"]
+
+    # No Origin header (non-browser clients like Android app / curl) -> works normally
+    no_origin_reg = auth_client.post(
+        "/api/auth/register",
+        json={"username": "bob", "password": "BobPass456"},
+    )
+    assert no_origin_reg.status_code == 201
+    assert no_origin_reg.json()["username"] == "bob"
+
+    no_origin_login = auth_client.post(
+        "/api/auth/login",
+        json={"username": "bob", "password": "BobPass456"},
+    )
+    assert no_origin_login.status_code == 200
+    assert no_origin_login.json()["access_token"]
+
+
+def test_auth_public_auth_origin_check_only_in_accounts_mode(auth_client: TestClient, monkeypatch):
+    """The stricter public-auth Origin check must not break off/token mode or
+    accounts mode without an origin configured (startup would reject missing
+    origin in accounts mode, but middleware should be defensive/no-op there)."""
+    # off mode: no origin enforcement at all
+    monkeypatch.setenv("FRIDGETRACK_AUTH_MODE", "off")
+    monkeypatch.delenv("FRIDGETRACK_AUTH_ORIGIN", raising=False)
+    # register/login are 404 in off mode, but importantly NOT 403 due to origin
+    r = auth_client.post(
+        "/api/auth/login",
+        json={"username": "nobody", "password": "WrongPass123"},
+        headers={"Origin": "https://evil.example"},
+    )
+    assert r.status_code == 404
+
+    # token mode: origin enforcement is not applied (token mode keeps existing behavior)
+    monkeypatch.setenv("FRIDGETRACK_AUTH_MODE", "token")
+    monkeypatch.setenv("FRIDGETRACK_API_TOKEN", "super-secret-token")
+    monkeypatch.setenv("FRIDGETRACK_AUTH_ORIGIN", "https://fridgetrack.duckdns.org")
+    # /api/auth/login is 404 in token mode (accounts-only endpoint), not 403
+    r2 = auth_client.post(
+        "/api/auth/login",
+        json={"username": "nobody", "password": "WrongPass123"},
+        headers={"Origin": "https://evil.example"},
+    )
+    assert r2.status_code == 404
+    # token-mode data endpoints still enforce origin as before (existing behavior)
+    denied = auth_client.post(
+        "/api/items",
+        json={"name": "X"},
+        headers={"Authorization": "Bearer super-secret-token", "Origin": "https://evil.example"},
+    )
+    assert denied.status_code == 403
+
+
 def test_m1_safe_urlopen_rejects_non_default_https_port(monkeypatch):
     """Initial URL must reject non-default ports like _SafeRedirectHandler does (M1)."""
     import services
