@@ -4,23 +4,62 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+fun requiredEnv(name: String): String =
+    System.getenv(name)?.takeIf { it.isNotBlank() }
+        ?: throw GradleException("Missing required release-signing environment variable: $name")
+
+// AGP 8.11 embeds an encrypted "SDK dependency info" blob (APK signing-block ID
+// 0x504b4453) into signed APKs by default. Its Tink hybrid encryption uses an
+// ephemeral random key on every run, so two clean builds of identical sources
+// produce different APK SHA-256 hashes even though every ZIP entry is identical.
+// Replace the generator task's action with a deterministic empty payload.
+// (The official switch is Gradle property `android.includeDependencyInfoInApks=false`,
+// which AGP reads via ProviderFactory.gradleProperty and cannot be set from this
+// build script.)
+afterEvaluate {
+    tasks.named("sdkReleaseDependencyData") {
+        actions.clear()
+        doLast {
+            outputs.files.forEach { it.writeBytes(ByteArray(0)) }
+        }
+    }
+}
+
 android {
     namespace = "de.fridgetrack.app"
     compileSdk = 35
+    buildToolsVersion = "35.0.0"
 
     defaultConfig {
         applicationId = "de.fridgetrack.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 5
-        versionName = "2.4.0"
+        versionCode = 6
+        versionName = "2.5.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    signingConfigs {
+        create("release") {
+            val keystorePath = System.getenv("FRIDGETRACK_KEYSTORE")
+                ?: "/etc/nixos/secrets/fridgetrack-release.keystore"
+            storeFile = file(keystorePath).also {
+                if (!it.isFile) throw GradleException("Release keystore not found at ${it.absolutePath} (set FRIDGETRACK_KEYSTORE)")
+            }
+            storePassword = requiredEnv("FRIDGETRACK_KEYSTORE_PASSWORD")
+            keyAlias = System.getenv("FRIDGETRACK_KEY_ALIAS")?.takeIf { it.isNotBlank() } ?: "fridgetrack"
+            keyPassword = requiredEnv("FRIDGETRACK_KEY_PASSWORD")
+            enableV1Signing = false
+            enableV2Signing = true
+            enableV3Signing = true
+        }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
+            signingConfig = signingConfigs.getByName("release")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -75,9 +114,9 @@ dependencies {
     implementation("androidx.camera:camera-lifecycle:$cameraXVersion")
     implementation("androidx.camera:camera-view:$cameraXVersion")
 
-    // Google ML Kit Barcode Scanning & Text Recognition
-    implementation("com.google.mlkit:barcode-scanning:17.3.0")
-    implementation("com.google.mlkit:text-recognition:16.0.1")
+    // FOSS barcode scanning (ZXing core, Apache-2.0) and OCR (tess-two, Apache-2.0)
+    implementation("com.google.zxing:core:3.5.3")
+    implementation("com.rmtheis:tess-two:9.1.0")
 
     // Networking
     implementation("com.squareup.okhttp3:okhttp:4.12.0")

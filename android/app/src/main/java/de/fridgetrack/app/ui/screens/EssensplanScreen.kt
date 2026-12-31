@@ -41,6 +41,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -71,6 +73,7 @@ fun EssensplanScreen(
     val today = LocalDate.now()
     val monday = today.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY)).plusWeeks(weekOffset.toLong())
     val days = (0..6).map { monday.plusDays(it.toLong()) }
+    val preferredPlanDate = if (today in days) today else monday
     val weekLabel = if (weekOffset == 0) "Diese Woche" else if (weekOffset == -1) "Letzte Woche" else if (weekOffset == 1) "Nächste Woche"
     else "${days.first().format(DateTimeFormatter.ofPattern("d.M.", Locale.GERMANY))} – ${days.last().format(DateTimeFormatter.ofPattern("d.M.yyyy", Locale.GERMANY))}"
 
@@ -85,7 +88,10 @@ fun EssensplanScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                IconButton(onClick = { weekOffset -= 1 }) {
+                IconButton(
+                    onClick = { weekOffset -= 1 },
+                    modifier = Modifier.semantics { contentDescription = "Vorherige Woche" }
+                ) {
                     Text("‹", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                 }
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -100,7 +106,10 @@ fun EssensplanScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                IconButton(onClick = { weekOffset += 1 }) {
+                IconButton(
+                    onClick = { weekOffset += 1 },
+                    modifier = Modifier.semantics { contentDescription = "Nächste Woche" }
+                ) {
                     Text("›", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                 }
             }
@@ -122,7 +131,7 @@ fun EssensplanScreen(
                     Text("Wocheneinkauf erstellen", maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 Button(
-                    onClick = { showPlanDialog = today },
+                    onClick = { showPlanDialog = preferredPlanDate },
                     shape = RoundedCornerShape(12.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = FridgeColors.TealFresh)
                 ) {
@@ -140,7 +149,7 @@ fun EssensplanScreen(
                     title = "Noch keine Mahlzeiten geplant",
                     description = "Plane Frühstück, Mittag- und Abendessen für die Woche – daraus lässt sich mit einem Tap der Wocheneinkauf erstellen.",
                     actionLabel = "+ Mahlzeit planen",
-                    onAction = { showPlanDialog = today }
+                    onAction = { showPlanDialog = preferredPlanDate }
                 )
             }
         }
@@ -161,6 +170,7 @@ fun EssensplanScreen(
     if (dialogDate != null) {
         PlanMealDialog(
             initialDate = dialogDate,
+            availableDates = days,
             recipes = recipes,
             onDismiss = { showPlanDialog = null },
             onSave = { entry ->
@@ -306,6 +316,7 @@ private fun DayCard(
 @Composable
 private fun PlanMealDialog(
     initialDate: LocalDate,
+    availableDates: List<LocalDate>,
     recipes: List<Recipe>,
     onDismiss: () -> Unit,
     onSave: (MealPlanEntry) -> Unit
@@ -329,8 +340,7 @@ private fun PlanMealDialog(
             ) {
                 Text("Datum wählen", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    (-2..4).forEach { offset ->
-                        val d = LocalDate.now().plusDays(offset.toLong())
+                    availableDates.forEach { d ->
                         FilterChip(
                             selected = selectedDate == d,
                             onClick = { selectedDate = d },
@@ -412,7 +422,10 @@ private fun PlanMealDialog(
                 ) {
                     Text("Anzahl Personen", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(onClick = { servings = (servings - 1).coerceAtLeast(1) }) {
+                        IconButton(
+                            onClick = { servings = (servings - 1).coerceAtLeast(1) },
+                            modifier = Modifier.semantics { contentDescription = "Personen verringern" }
+                        ) {
                             Text("−", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                         }
                         Text(
@@ -421,7 +434,10 @@ private fun PlanMealDialog(
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier.padding(horizontal = 8.dp)
                         )
-                        IconButton(onClick = { servings = (servings + 1).coerceAtMost(20) }) {
+                        IconButton(
+                            onClick = { servings = (servings + 1).coerceAtMost(20) },
+                            modifier = Modifier.semantics { contentDescription = "Personen erhöhen" }
+                        ) {
                             Text("+", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                         }
                     }

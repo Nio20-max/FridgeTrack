@@ -2,7 +2,15 @@
 
 > **Note / Hinweis:** This entire codebase (backend, web PWA, and native Android app) was written with AI assistance.
 
-A self-hosted kitchen & household inventory tracker with barcode/QR scanning, expiration tracking, meal planning, recipe management (with multi-site & Instagram Reel import), receipt OCR & cost tracking, and a native Android app.
+A **self-hosted, local-only** kitchen & household inventory tracker with barcode/QR scanning, expiration tracking, meal planning, recipe management (with multi-site & Instagram Reel import), receipt OCR & cost tracking, and a native Android app.
+
+**There is no public hosted service, no account required, and no author-operated server.** Everything runs on your own machine or LAN. `FRIDGETRACK_AUTH_MODE` defaults to `off` (no login); an optional shared-token mode (`token`) is available for LAN use. Because no public service is offered by the author, no Impressum / Datenschutzerklärung is required — you are the operator of your own instance.
+
+## Documentation
+
+- [F-Droid / IzzyOnDroid release guide](docs/FDROID.md)
+- [Quick Start (local/Docker)](docs/QUICKSTART.md)
+- [Troubleshooting](docs/TROUBLESHOOTING.md)
 
 ## Features
 
@@ -12,7 +20,7 @@ A self-hosted kitchen & household inventory tracker with barcode/QR scanning, ex
   - Colorblind-safe status indicators (high-contrast Teal / Amber / Magenta paired with distinct icons and labels).
   - **Favorites & Auto-Restock (Mindestbestand):** Set a minimum stock quantity on staples — when stock drops below the threshold, the shortfall is automatically added to your shopping list.
 - **Barcode & QR Scanning (In / Out)**
-  - Camera scanning (Android ML Kit + Web `html5-qrcode`) and USB/Bluetooth HID barcode scanner support.
+  - Camera scanning (Android ZXing `core` 3.5.3 + Web `html5-qrcode`) and USB/Bluetooth HID barcode scanner support.
   - FEFO (*First Expired, First Out*) scan-out mode.
   - Printable action QR codes (`FRIDGE:MODE:IN` / `FRIDGE:MODE:OUT`) to switch modes by scanning a sticker on the fridge door.
   - Automatic product lookup via **Open Food Facts**, **Open Beauty Facts**, and **Open Products Facts** with local caching and one-tap renaming (renamed products are remembered for future scans).
@@ -21,11 +29,11 @@ A self-hosted kitchen & household inventory tracker with barcode/QR scanning, ex
   - **"Reste verwerten" filter:** Highlights and sorts recipes that use ingredients expiring soon.
   - **Multi-site URL import:** Supports Schema.org JSON-LD, Microdata, and OpenGraph (e.g. Einfach Backen, EatSmarter, Bianca Zapatka, Gaumenfreundin, BBC Good Food, Chefkoch, etc.).
   - **Instagram Reel background import:** Share a Reel directly from Instagram to FridgeTrack on Android (`ACTION_SEND`) — the server extracts the recipe in the background using `yt-dlp` + embed fallback.
-  - **Photo/OCR recipe import:** Photograph a cookbook or magazine page on Android to parse ingredients and steps via on-device ML Kit OCR.
+  - **Photo/OCR recipe import:** Photograph a cookbook or magazine page on Android to parse ingredients and steps via on-device `tess-two` 9.1.0 OCR (Apache-2.0, no Google Play Services).
   - **Weekly Meal Plan (Essensplan):** Plan Breakfast, Lunch, Dinner, and Snacks by day with per-meal servings and one-tap **"Wocheneinkauf erstellen"** to add all missing ingredients for the week to the shopping list.
 - **Shopping List & Receipt Cost Tracking (Einkaufsliste & Ausgaben)**
   - Check off items and move them straight into inventory on checkout.
-  - Full-resolution receipt camera capture & gallery import with on-device ML Kit OCR + German supermarket receipt parser (REWE, EDEKA, Aldi, Lidl, Kaufland, dm, Rossmann, etc.).
+  - Full-resolution receipt camera capture & gallery import with on-device `tess-two` 9.1.0 OCR (Apache-2.0, no Google Play Services) + German supermarket receipt parser (REWE, EDEKA, Aldi, Lidl, Kaufland, dm, Rossmann, etc.).
   - Monthly spending dashboard and category breakdown.
 - **Dark / Light / System Theme** & **In-App Self-Update** for self-hosted Android APKs.
 
@@ -44,7 +52,7 @@ A self-hosted kitchen & household inventory tracker with barcode/QR scanning, ex
 fridgetrack/
 ├── backend/   # Python FastAPI + SQLite REST API (serves Web PWA at /)
 ├── web/       # Zero-build German PWA (HTML/CSS/JS)
-└── android/   # Native Kotlin + Jetpack Compose + Material 3 + CameraX + ML Kit
+└── android/   # Native Kotlin + Jetpack Compose + Material 3 + CameraX + ZXing + tess-two (FOSS, no Play Services)
 ```
 
 ## Quick Start
@@ -68,15 +76,54 @@ Open `http://localhost:8790` in your browser.
 #### Environment Variables
 | Variable | Default | Description |
 | --- | --- | --- |
-| `FRIDGETRACK_DB_PATH` | `./fridgetrack.db` | SQLite database file path |
+| **`FRIDGETRACK_AUTH_MODE`** | **`off`** | **Auth switch: `off` (no login) \| `token` (one shared Bearer token for LAN)** |
+| `FRIDGETRACK_DATA_DIR` | `.` (parent of `FRIDGETRACK_DB_PATH`) | Base data directory: DB and `app/` |
+| `FRIDGETRACK_DB_PATH` | `<data_dir>/fridgetrack.db` | Central SQLite DB path |
+| `FRIDGETRACK_API_TOKEN` | *(unset)* | Shared Bearer token for `FRIDGETRACK_AUTH_MODE=token` (required in that mode) |
+| `FRIDGETRACK_AUTH_ORIGIN` | *(unset)* | Exact HTTPS origin allowed for state-changing browser requests (`https://host[:port]`, never `*`); for non-loopback Hosts |
+| `FRIDGETRACK_HOST` | `127.0.0.1` | Bind host |
+| `FRIDGETRACK_PORT` | `8790` | Bind port |
 | `FRIDGETRACK_WEB_DIR` | `../web` | Static Web UI directory |
 | `FRIDGETRACK_APP_DIR` | `<db_dir>/app` | Directory for `latest.json` & `FridgeTrack.apk` self-updates |
+
+An unknown `FRIDGETRACK_AUTH_MODE` value fails startup closed — it never silently downgrades to `off`.
 
 #### Run Backend Tests
 ```bash
 cd backend
 pytest -q
 ```
+
+## Authentication & Deployment Modes
+
+Everything is controlled by **one switch**, `FRIDGETRACK_AUTH_MODE`. Leave it unset (or set `off`) for local no-login use; set `token` for a shared secret on a private LAN. FridgeTrack is strictly self-hosted / local-only — there is no public hosted tier or multi-user accounts service.
+
+### (a) Local, no login (`off`, default)
+
+No user accounts, no login screen, no schema or behaviour changes — the whole app talks to one SQLite file. Recommended for loopback, WireGuard-only, or trusted LAN installations.
+
+```bash
+export FRIDGETRACK_AUTH_MODE=off          # optional: this is the default
+export FRIDGETRACK_DATA_DIR=/var/lib/fridgetrack
+export FRIDGETRACK_PORT=8790
+uvicorn app:app --host 127.0.0.1 --port "$FRIDGETRACK_PORT"
+# DB: /var/lib/fridgetrack/fridgetrack.db
+```
+
+### (b) Shared token for LAN (`token`)
+
+All `/api/*` routes (except `/api/health`, `/api/app/latest`, `/api/app/latest.apk`, and `/api/auth/config`) require `Authorization: Bearer <FRIDGETRACK_API_TOKEN>`. Still single-user, still one DB. Only run this behind HTTPS (e.g. a local Caddy reverse proxy) when exposing beyond loopback.
+
+```bash
+export FRIDGETRACK_AUTH_MODE=token
+export FRIDGETRACK_API_TOKEN='replace-with-a-long-random-secret'
+export FRIDGETRACK_DATA_DIR=/var/lib/fridgetrack
+# Optional, needed for non-loopback browser access:
+export FRIDGETRACK_AUTH_ORIGIN='https://fridge.home'
+uvicorn app:app --host 127.0.0.1 --port 8790
+```
+
+An unknown `FRIDGETRACK_AUTH_MODE` value fails startup closed — it never silently downgrades to `off`.
 
 ### 2. Android App
 
@@ -90,6 +137,38 @@ cd android
 The APK will be generated at `android/app/build/outputs/apk/debug/app-debug.apk`.
 Configure your server URL inside the app via **Settings (gear icon)**.
 
+#### Signed release builds and GitHub Releases
+
+`./gradlew assembleRelease` requires a release keystore outside the repository.
+On the build host, source `/etc/nixos/secrets/fridgetrack-release.env` (root-only
+`0600`; never commit keystores or passwords) and run:
+
+```bash
+cd android
+set -a; . /etc/nixos/secrets/fridgetrack-release.env; set +a
+./gradlew assembleRelease --no-daemon
+```
+
+Environment variables: `FRIDGETRACK_KEYSTORE`, `FRIDGETRACK_KEYSTORE_PASSWORD`,
+`FRIDGETRACK_KEY_PASSWORD`, `FRIDGETRACK_KEY_ALIAS` (default `fridgetrack`).
+Release builds fail if the keystore or passwords are missing — they never silently
+produce an unsigned APK.
+
+The `.github/workflows/release.yml` workflow (tag push `v*` or manual dispatch)
+builds the signed APK and publishes `FridgeTrack.apk` plus `sha256sums.txt` as
+GitHub Release assets. GitHub computes the `sha256:` asset digest that the
+Android in-app updater verifies. Configure these **repository secrets** first:
+
+| Secret | Value |
+| --- | --- |
+| `FRIDGETRACK_KEYSTORE_BASE64` | Base64 of the release `.keystore` file (single line) |
+| `FRIDGETRACK_KEYSTORE_PASSWORD` | Keystore password |
+| `FRIDGETRACK_KEY_PASSWORD` | Release key password |
+| `FRIDGETRACK_KEY_ALIAS` | Key alias (optional; defaults to `fridgetrack`) |
+
+Certificate SHA-256 fingerprint (public; pin for `AllowedAPKSigningKeys`):
+`06:B6:CE:38:87:04:DE:34:9C:7C:22:04:C3:BE:C7:59:0B:66:A8:60:50:E4:0C:4C:70:53:78:39:24:52:DE:31`.
+
 ## License & Credits
 
 FridgeTrack itself is licensed under the [MIT License](LICENSE) (Copyright (c) 2026 Nio).
@@ -102,6 +181,6 @@ their licenses, and upstream project links.
 
 ### Shout-outs
 
-Big thanks to the maintainers and contributors of FastAPI, Jetpack Compose, CameraX, ML Kit,
+Big thanks to the maintainers and contributors of FastAPI, Jetpack Compose, CameraX, ZXing, tess-two,
 html5-qrcode, qrcode-generator, yt-dlp, and the wider open-source community — plus Open Food Facts,
 Open Beauty Facts, and Open Products Facts for their open product databases.

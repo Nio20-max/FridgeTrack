@@ -128,6 +128,7 @@ def test_lookup_cache_and_fefo_scan(client: TestClient):
 
     class FakeResp:
         status = 200
+        headers = {}
 
         def read(self):
             return fake_off_payload
@@ -496,6 +497,7 @@ def test_openfoodfacts_transient_error_not_cached(client: TestClient):
 
     class FakeResp:
         status = 200
+        headers = {}
 
         def read(self):
             return fake_off_payload
@@ -552,6 +554,7 @@ def test_openfoodfacts_brand_prefix_german_name_and_de_fallback(client: TestClie
 
     class FakeResp:
         status = 200
+        headers = {}
 
         def __init__(self, payload: dict):
             self._body = json.dumps(payload).encode("utf-8")
@@ -1161,6 +1164,7 @@ def test_household_location_accepted(client: TestClient):
 def test_openbeauty_and_openproducts_fallback(client: TestClient):
     class FakeResp:
         status = 200
+        headers = {}
 
         def __init__(self, payload: dict):
             self._body = json.dumps(payload).encode("utf-8")
@@ -1304,8 +1308,8 @@ def test_app_self_update_endpoints(client: TestClient, tmp_path, monkeypatch):
         latest = client.get("/api/app/latest")
     assert latest.status_code == 200
     assert latest.json() == {
-        "version_code": 2,
-        "version_name": "2.1.0",
+        "version_code": 6,
+        "version_name": "2.5.0",
         "apk_url": "/api/app/latest.apk",
         "changelog": "",
     }
@@ -1355,8 +1359,8 @@ def test_app_self_update_endpoints(client: TestClient, tmp_path, monkeypatch):
         latest3 = client.get("/api/app/latest")
     assert latest3.status_code == 200
     assert latest3.json() == {
-        "version_code": 2,
-        "version_name": "2.1.0",
+        "version_code": 6,
+        "version_name": "2.5.0",
         "apk_url": "/api/app/latest.apk",
         "changelog": "",
     }
@@ -1563,6 +1567,7 @@ def test_lookup_barcode_url_encodes_and_expires_negative_cache(client: TestClien
 
     class FakeResp:
         status = 200
+        headers = {}
 
         def read(self):
             return json.dumps({"status": 0}).encode("utf-8")
@@ -2709,6 +2714,7 @@ def test_lookup_accepts_valid_barcode_chars(client: TestClient):
             (),
             {
                 "status": 200,
+                "headers": {},
                 "read": lambda self: json.dumps({"status": 0}).encode("utf-8"),
                 "__enter__": lambda self: self,
                 "__exit__": lambda self, *a: False,
@@ -2733,3 +2739,830 @@ def test_import_jobs_do_not_leak_internal_error_strings(client: TestClient):
     job = client.get(f"/api/recipes/import-jobs/{r.json()['job_id']}").json()
     assert job["status"] == "failed"
     assert secret not in (job.get("error") or "")
+
+
+# ---------------------------------------------------------------------------
+# Deep auth security audit regressions (H1/H2, M1-M4, L1, scrypt strength)
+# ---------------------------------------------------------------------------
+
+
+def test_config_data_dir_and_db_path_separation(tmp_path, monkeypatch):
+    """FRIDGETRACK_DATA_DIR gives two instances separate DB/users/app trees."""
+    import config
+
+    monkeypatch.delenv("FRIDGETRACK_DB_PATH", raising=False)
+    monkeypatch.delenv("FRIDGETRACK_DATA_DIR", raising=False)
+    monkeypatch.delenv("FRIDGETRACK_APP_DIR", raising=False)
+    assert config.get_data_dir() == "."
+    assert config.get_db_path() == "./fridgetrack.db"
+
+    private_dir = tmp_path / "private"
+    hosted_dir = tmp_path / "hosted"
+    monkeypatch.setenv("FRIDGETRACK_DATA_DIR", str(private_dir))
+    assert config.get_data_dir() == str(private_dir)
+    assert config.get_db_path() == str(private_dir / "fridgetrack.db")
+    assert config.get_app_dir() == private_dir / "app"
+
+    # Explicit DB path wins over DATA_DIR for the central DB; users/ and app/
+    # live beside it so both instances stay isolated.
+    monkeypatch.setenv("FRIDGETRACK_DB_PATH", str(hosted_dir / "registry.db"))
+    assert config.get_db_path() == str(hosted_dir / "registry.db")
+    assert config.get_app_dir() == hosted_dir / "app"
+
+
+def test_h1_unknown_auth_mode_never_fails_open(tmp_path, monkeypatch):
+    import config
+
+    monkeypatch.delenv("FRIDGETRACK_AUTH_MODE", raising=False)
+    assert config.get_auth_mode() == "off"
+    monkeypatch.setenv("FRIDGETRACK_AUTH_MODE", "   ")
+    assert config.get_auth_mode() == "off"
+    for valid in ("off", "OFF", " token ", "Accounts"):
+        monkeypatch.setenv("FRIDGETRACK_AUTH_MODE", valid)
+        assert config.get_auth_mode() == valid.strip().lower()
+
+    for bad in ("accouts", "tocken", "of", "1", "*", "True"):
+        monkeypatch.setenv("FRIDGETRACK_AUTH_MODE", bad)
+        with pytest.raises(ValueError, match="FRIDGETRACK_AUTH_MODE"):
+            config.get_auth_mode()
+        with pytest.raises(RuntimeError, match="Invalid auth configuration"):
+            with TestClient(app_module.app):
+                pass
+
+    # Even via the middleware path, a typo must not silently disable auth.
+    monkeypatch.setenv("FRIDGETRACK_DB_PATH", str(tmp_path / "h1.db"))
+    monkeypatch.setenv("FRIDGETRACK_AUTH_MODE", "accouts")
+    with pytest.raises(ValueError, match="FRIDGETRACK_AUTH_MODE"):
+        TestClient(app_module.app, raise_server_exceptions=True).get("/api/items")
+
+
+def test_h2_accounts_mode_requires_exact_https_origin(tmp_path, monkeypatch):
+    import config
+
+    for bad in ("", "*", "https://*", "http://app.example", "https://", "https://app.example/path",
+                "https://app.example?x=1", "https://user@app.example", "https://app.example:0",
+                "app.example"):
+        monkeypatch.setenv("FRIDGETRACK_AUTH_ORIGIN", bad)
+        with pytest.raises(ValueError, match="FRIDGETRACK_AUTH_ORIGIN"):
+            config.validate_auth_origin()
+
+    for good in ("https://app.example", "https://app.example:8443", "https://nio20-max.github.io/"):
+        monkeypatch.setenv("FRIDGETRACK_AUTH_ORIGIN", good)
+        assert config.validate_auth_origin() == good.rstrip("/")
+
+    monkeypatch.setenv("FRIDGETRACK_DB_PATH", str(tmp_path / "h2.db"))
+    monkeypatch.setenv("FRIDGETRACK_AUTH_MODE", "accounts")
+    for bad in (None, "", "*"):
+        if bad is None:
+            monkeypatch.delenv("FRIDGETRACK_AUTH_ORIGIN", raising=False)
+        else:
+            monkeypatch.setenv("FRIDGETRACK_AUTH_ORIGIN", bad)
+        with pytest.raises(RuntimeError, match="FRIDGETRACK_AUTH_ORIGIN"):
+            with TestClient(app_module.app):
+                pass
+
+    # Valid exact origin + Bearer allows state-changing requests.
+    monkeypatch.setenv("FRIDGETRACK_AUTH_ORIGIN", "https://app.example")
+    with TestClient(app_module.app) as c:
+        reg = c.post(
+            "/api/auth/register",
+            json={"username": "originuser", "password": "OriginPass123"},
+            headers={"Origin": "https://app.example"},
+        )
+        assert reg.status_code == 201
+        tok = reg.json()["access_token"]
+        ok = c.post(
+            "/api/items",
+            json={"name": "OriginMilch"},
+            headers={
+                "Origin": "https://app.example",
+                "Authorization": f"Bearer {tok}",
+            },
+        )
+        assert ok.status_code == 201
+        # Defense-in-depth Origin enforcement stays in AuthMiddleware.
+        denied = c.post(
+            "/api/items",
+            json={"name": "EvilMilch"},
+            headers={
+                "Origin": "https://evil.example",
+                "Authorization": f"Bearer {tok}",
+            },
+        )
+        assert denied.status_code == 403
+
+
+def test_m1_separate_rate_limit_buckets(auth_client: TestClient, monkeypatch):
+    import auth as auth_module
+
+    monkeypatch.setenv("FRIDGETRACK_AUTH_MODE", "accounts")
+    monkeypatch.setenv("FRIDGETRACK_AUTH_ORIGIN", "https://app.example")
+    monkeypatch.setattr(auth_module, "_RATE_LIMIT_MAX_ATTEMPTS", 3)
+    monkeypatch.setattr(auth_module, "_LOGIN_IP_MAX_ATTEMPTS", 10)
+    monkeypatch.setattr(auth_module, "_REGISTER_MAX_ATTEMPTS", 3)
+    auth_module._rate_attempts.clear()
+
+    # Exhaust login bucket for alice from testclient IP.
+    for _ in range(3):
+        r = auth_client.post(
+            "/api/auth/login",
+            json={"username": "alice", "password": "WrongPass123"},
+            headers={"X-Forwarded-For": "203.0.113.99"},
+        )
+        assert r.status_code == 401
+    assert auth_client.post(
+        "/api/auth/login", json={"username": "alice", "password": "WrongPass123"}
+    ).status_code == 429
+
+    # Another username from the SAME IP is unaffected (not a single global bucket).
+    assert auth_client.post(
+        "/api/auth/login", json={"username": "bob", "password": "WrongPass123"}
+    ).status_code == 401
+
+    # Register uses a separate, higher cap and is not blocked by login bucket.
+    for i in range(3):
+        rr = auth_client.post(
+            "/api/auth/register",
+            json={"username": f"user{i}", "password": "RegPass1234"},
+        )
+        assert rr.status_code == 201
+    assert auth_client.post(
+        "/api/auth/register", json={"username": "user3", "password": "RegPass1234"}
+    ).status_code == 429
+
+    # Per-IP login cap still stops a username-spraying attacker.
+    auth_module._rate_attempts.clear()
+    monkeypatch.setattr(auth_module, "_LOGIN_IP_MAX_ATTEMPTS", 3)
+    for name in ("user1", "user2", "user3"):
+        assert auth_client.post(
+            "/api/auth/login", json={"username": name, "password": "WrongPass123"}
+        ).status_code == 401
+    assert auth_client.post(
+        "/api/auth/login", json={"username": "user4", "password": "WrongPass123"}
+    ).status_code == 429
+
+
+def test_m3_register_init_db_failure_creates_no_orphan_user(auth_client: TestClient, monkeypatch):
+    from pathlib import Path
+
+    import auth as auth_module
+    import config
+    from db import db_session
+
+    monkeypatch.setenv("FRIDGETRACK_AUTH_MODE", "accounts")
+    monkeypatch.setenv("FRIDGETRACK_AUTH_ORIGIN", "https://app.example")
+    auth_module._ensure_auth_db()
+    with patch("auth.init_db", side_effect=RuntimeError("disk full")):
+        with pytest.raises(RuntimeError, match="disk full"):
+            auth_client.post(
+                "/api/auth/register",
+                json={"username": "orphan", "password": "OrphanPass123"},
+            )
+    with db_session(config.get_db_path()) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM users").fetchone()[0] == 0
+        assert conn.execute("SELECT COUNT(*) FROM sessions").fetchone()[0] == 0
+    users_dir = (Path(config.get_db_path()).parent / "users")
+    assert not users_dir.exists() or list(users_dir.iterdir()) == []
+
+
+def test_m4_verify_password_bounds_scrypt_params():
+    import auth as auth_module
+
+    good = auth_module.hash_password("StrongPass123")
+    assert auth_module.verify_password("StrongPass123", good) is True
+    assert auth_module.verify_password("WrongPass123", good) is False
+
+    parts = good.split("$")
+    salt_hex, dk_hex = parts[4], parts[5]
+    bad_hashes = [
+        f"scrypt${2**20}${8}${1}${salt_hex}${dk_hex}",  # excessive n
+        f"scrypt${2**15 + 1}${8}${1}${salt_hex}${dk_hex}",  # not power of two
+        f"scrypt${2**14}${16}${1}${salt_hex}${dk_hex}",  # r mismatch
+        f"scrypt${2**14}${8}${2}${salt_hex}${dk_hex}",  # p mismatch
+        f"scrypt${2**14}${8}${1}${salt_hex}${'a' * 32}",  # short dk hex
+        f"scrypt${2**14}${8}${1}${'a' * 16}${dk_hex}",  # short salt hex
+        f"scrypt${2**14}${8}${1}${salt_hex}${'z' * 64}",  # non-hex
+        "argon2$16384$8$1$" + salt_hex + "$" + dk_hex,  # wrong algo
+    ]
+    for bad in bad_hashes:
+        assert auth_module.verify_password("StrongPass123", bad) is False, bad
+
+
+def test_m2_logout_all_sessions_expiry_purge_and_default_ttl(auth_client: TestClient, monkeypatch):
+    import auth as auth_module
+    import config
+    from db import db_session
+
+    assert config.get_session_ttl_seconds() == 86400
+    monkeypatch.setenv("FRIDGETRACK_AUTH_MODE", "accounts")
+    monkeypatch.setenv("FRIDGETRACK_AUTH_ORIGIN", "https://app.example")
+    auth_module._rate_attempts.clear()
+
+    r1 = auth_client.post(
+        "/api/auth/register", json={"username": "multi", "password": "MultiPass123"}
+    )
+    assert r1.status_code == 201
+    t_reg = r1.json()["access_token"]
+    l1 = auth_client.post(
+        "/api/auth/login", json={"username": "multi", "password": "MultiPass123"}
+    )
+    l2 = auth_client.post(
+        "/api/auth/login", json={"username": "multi", "password": "MultiPass123"}
+    )
+    assert l1.status_code == 200 and l2.status_code == 200
+    tokens = [t_reg, l1.json()["access_token"], l2.json()["access_token"]]
+    for t in tokens:
+        assert auth_client.get("/api/auth/me", headers={"Authorization": f"Bearer {t}"}).status_code == 200
+
+    # No Bearer -> 401
+    assert auth_client.delete("/api/auth/sessions").status_code == 401
+    # Bearer -> all sessions for this user revoked
+    assert auth_client.delete(
+        "/api/auth/sessions", headers={"Authorization": f"Bearer {tokens[0]}"}
+    ).status_code == 200
+    for t in tokens:
+        assert auth_client.get("/api/auth/me", headers={"Authorization": f"Bearer {t}"}).status_code == 401
+
+    # Expired sessions are purged opportunistically on login/register.
+    with db_session(config.get_db_path()) as conn:
+        conn.execute(
+            "INSERT INTO sessions (token_hash, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)",
+            (auth_module._hash_token("expired-token"), r1.json()["user_id"], 1.0, "2020-01-01"),
+        )
+    auth_client.post(
+        "/api/auth/login", json={"username": "multi", "password": "MultiPass123"}
+    )
+    with db_session(config.get_db_path()) as conn:
+        row = conn.execute(
+            "SELECT token_hash FROM sessions WHERE token_hash = ?",
+            (auth_module._hash_token("expired-token"),),
+        ).fetchone()
+        assert row is None
+
+    # Other users' sessions are NOT revoked by DELETE /api/auth/sessions.
+    other = auth_client.post(
+        "/api/auth/register", json={"username": "other", "password": "OtherPass123"}
+    ).json()
+    assert auth_client.delete(
+        "/api/auth/sessions", headers={"Authorization": f"Bearer {other['access_token']}"}
+    ).status_code == 200
+    assert auth_client.get("/api/auth/me", headers={"Authorization": f"Bearer {other['access_token']}"}).status_code == 401
+
+
+def test_l1_user_db_path_validation_and_scrypt_strength(tmp_path):
+    import auth as auth_module
+    from db import user_db_path
+
+    assert auth_module.SCRYPT_N == 2**16
+    assert auth_module.hash_password("StrongPass123").startswith("scrypt$65536$8$1$")
+
+    valid_id = "AbCdEf0123456789_-xyz"
+    assert user_db_path(tmp_path, valid_id) == str(
+        (tmp_path.resolve() / "users" / valid_id / "fridgetrack.db")
+    )
+    for bad in ("../escape", "a/b", "..", "short", "A" * 65, "abc.def", "a" * 15, "", 123):
+        with pytest.raises(ValueError):
+            user_db_path(tmp_path, bad)
+
+
+def test_auth_delete_me_removes_account_data_sessions_and_isolates_others(
+    auth_client: TestClient, monkeypatch
+):
+    """Privacy/store policy: DELETE /api/auth/me fully erases one user's data."""
+    from pathlib import Path
+
+    import auth as auth_module
+    import config
+    from db import _active_db_path, db_session, resolve_db_path, user_db_path
+
+    monkeypatch.setenv("FRIDGETRACK_AUTH_MODE", "accounts")
+    monkeypatch.setenv("FRIDGETRACK_AUTH_ORIGIN", "https://app.example")
+    auth_module._rate_attempts.clear()
+
+    r1 = auth_client.post(
+        "/api/auth/register", json={"username": "deletealice", "password": "AlicePass123"}
+    )
+    r2 = auth_client.post(
+        "/api/auth/register", json={"username": "keepbob", "password": "BobPass456"}
+    )
+    assert r1.status_code == 201 and r2.status_code == 201
+    alice_id, alice_token = r1.json()["user_id"], r1.json()["access_token"]
+    bob_id, bob_token = r2.json()["user_id"], r2.json()["access_token"]
+    alice_login = auth_client.post(
+        "/api/auth/login", json={"username": "deletealice", "password": "AlicePass123"}
+    )
+    assert alice_login.status_code == 200
+    alice_tokens = [alice_token, alice_login.json()["access_token"]]
+    alice_headers = [{"Authorization": f"Bearer {t}"} for t in alice_tokens]
+    bob_headers = {"Authorization": f"Bearer {bob_token}"}
+
+    assert auth_client.post("/api/items", json={"name": "AliceSecret"}, headers=alice_headers[0]).status_code == 201
+    assert auth_client.post("/api/items", json={"name": "BobBrot"}, headers=bob_headers).status_code == 201
+    alice_db = Path(user_db_path(Path(config.get_db_path()).parent, alice_id))
+    bob_db = Path(user_db_path(Path(config.get_db_path()).parent, bob_id))
+    assert alice_db.is_file() and bob_db.is_file()
+    # Simulate WAL/SHM sidecar files that SQLite leaves behind.
+    for suffix in ("-wal", "-shm"):
+        Path(str(alice_db) + suffix).write_bytes(b"sidecar")
+    with db_session(str(alice_db)) as conn:
+        assert [r["name"] for r in conn.execute("SELECT name FROM items").fetchall()] == ["AliceSecret"]
+
+    # During deletion the ContextVar must no longer point at the deleted user's DB.
+    seen_paths: list[str | None] = []
+    real_delete = auth_module._delete_user_data
+
+    def spy_delete(data_dir, user_id):
+        seen_paths.append(resolve_db_path())
+        return real_delete(data_dir, user_id)
+
+    monkeypatch.setattr(auth_module, "_delete_user_data", spy_delete)
+    resp = auth_client.delete("/api/auth/me", headers=alice_headers[0])
+    assert resp.status_code == 200
+    assert resp.json()["deleted"] is True
+    assert resp.json()["user_id"] == alice_id
+    assert seen_paths == [config.get_db_path()]
+    assert _active_db_path.get() is None  # middleware reset the ContextVar
+
+    # Alice's DB file, sidecars, and directory are gone; Bob's are untouched.
+    assert not alice_db.exists()
+    for suffix in ("-wal", "-shm"):
+        assert not Path(str(alice_db) + suffix).exists()
+    assert not alice_db.parent.exists()
+    assert bob_db.is_file()
+
+    # All of Alice's sessions (registration + login) are gone; Bob's still works.
+    with db_session(config.get_db_path()) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM users WHERE id = ?", (alice_id,)).fetchone()[0] == 0
+        assert conn.execute("SELECT COUNT(*) FROM sessions WHERE user_id = ?", (alice_id,)).fetchone()[0] == 0
+        assert conn.execute("SELECT COUNT(*) FROM users WHERE id = ?", (bob_id,)).fetchone()[0] == 1
+        assert conn.execute("SELECT COUNT(*) FROM sessions WHERE user_id = ?", (bob_id,)).fetchone()[0] >= 1
+    for headers in alice_headers:
+        assert auth_client.get("/api/items", headers=headers).status_code == 401
+        assert auth_client.get("/api/auth/me", headers=headers).status_code == 401
+    assert auth_client.get("/api/items", headers=bob_headers).json()[0]["name"] == "BobBrot"
+
+    # Re-registering the same username is possible after deletion.
+    again = auth_client.post(
+        "/api/auth/register", json={"username": "deletealice", "password": "NewAlicePass123"}
+    )
+    assert again.status_code == 201
+    assert again.json()["user_id"] != alice_id
+
+
+def test_auth_delete_me_handles_missing_user_db(auth_client: TestClient, monkeypatch):
+    """Deletion succeeds even when the per-user DB file is already absent."""
+    from pathlib import Path
+
+    import auth as auth_module
+    import config
+    from db import user_db_path
+
+    monkeypatch.setenv("FRIDGETRACK_AUTH_MODE", "accounts")
+    monkeypatch.setenv("FRIDGETRACK_AUTH_ORIGIN", "https://app.example")
+    auth_module._rate_attempts.clear()
+
+    reg = auth_client.post(
+        "/api/auth/register", json={"username": "nodbuser", "password": "NoDbPass123"}
+    )
+    assert reg.status_code == 201
+    user_id, token = reg.json()["user_id"], reg.json()["access_token"]
+    headers = {"Authorization": f"Bearer {token}"}
+    db_file = Path(user_db_path(Path(config.get_db_path()).parent, user_id))
+    assert db_file.unlink() is None
+    db_file.parent.rmdir()
+
+    resp = auth_client.delete("/api/auth/me", headers=headers)
+    assert resp.status_code == 200
+    assert resp.json()["data_removed"] is False
+    assert auth_client.get("/api/items", headers=headers).status_code == 401
+
+
+def test_auth_delete_me_not_exposed_outside_accounts_mode(auth_client: TestClient, monkeypatch):
+    monkeypatch.setenv("FRIDGETRACK_AUTH_MODE", "token")
+    monkeypatch.setenv("FRIDGETRACK_API_TOKEN", "tok")
+    assert auth_client.delete("/api/auth/me", headers={"Authorization": "Bearer tok"}).status_code == 404
+    assert auth_client.delete("/api/auth/me").status_code == 401
+
+
+def test_auth_accounts_public_app_update_endpoints_leak_no_user_data(
+    auth_client: TestClient, tmp_path, monkeypatch
+):
+    """/api/app/latest and /api/app/latest.apk stay public in accounts mode."""
+    import auth as auth_module
+
+    monkeypatch.setenv("FRIDGETRACK_AUTH_MODE", "accounts")
+    monkeypatch.setenv("FRIDGETRACK_AUTH_ORIGIN", "https://app.example")
+    app_dir = tmp_path / "app"
+    app_dir.mkdir()
+    (app_dir / "FridgeTrack.apk").write_bytes(b"APK-BYTES-NOT-USER-DATA")
+    (app_dir / "latest.json").write_text(
+        json.dumps({"version_name": "9.9.9", "apk_url": "/api/app/latest.apk"}),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("FRIDGETRACK_APP_DIR", str(app_dir))
+    auth_module._rate_attempts.clear()
+
+    reg = auth_client.post(
+        "/api/auth/register", json={"username": "appuser", "password": "AppUserPass123"}
+    )
+    assert reg.status_code == 201
+    headers = {"Authorization": f"Bearer {reg.json()['access_token']}"}
+    assert auth_client.post("/api/items", json={"name": "PrivateSecretMilk"}, headers=headers).status_code == 201
+
+    assert auth_client.get("/api/items").status_code == 401
+    latest = auth_client.get("/api/app/latest")
+    assert latest.status_code == 200
+    assert latest.json()["apk_url"] == "/api/app/latest.apk"
+    assert "PrivateSecretMilk" not in latest.text
+    apk = auth_client.get("/api/app/latest.apk")
+    assert apk.status_code == 200
+    assert apk.content == b"APK-BYTES-NOT-USER-DATA"
+
+
+# ---------------------------------------------------------------------------
+# Network security regression tests (H1/H2, hostname normalization, bounded reads)
+# ---------------------------------------------------------------------------
+
+
+def test_dns_rebinding_pins_validated_ip_and_preserves_host_and_sni():
+    import http.client
+    import services
+
+    with patch("services._resolve_addrinfo", side_effect=_public_addrinfo) as dns:
+        assert services._validate_safe_host("rebind.example") == "93.184.216.34"
+    assert dns.call_args[0][0] == "rebind.example"
+
+    class FakeSocket:
+        def setsockopt(self, *args):
+            pass
+
+    class FakeTLSContext:
+        def __init__(self):
+            self.server_hostname = None
+
+        def wrap_socket(self, sock, server_hostname=None):
+            self.server_hostname = server_hostname
+            return sock
+
+    # HTTP connects to the pinned IP but preserves the original Host header
+    created = []
+
+    def fake_create_connection(address, *args, **kwargs):
+        created.append(address)
+        return FakeSocket()
+
+    conn = services._PinnedHTTPConnection("rebind.example", pinned_ip="93.184.216.34", timeout=5)
+    conn._create_connection = fake_create_connection
+    conn.connect()
+    assert created == [("93.184.216.34", 80)]
+    assert conn.host == "rebind.example"
+
+    # HTTPS connects to the pinned IP while SNI/cert verification use the hostname
+    created.clear()
+    tls_ctx = FakeTLSContext()
+    conn2 = services._PinnedHTTPSConnection(
+        "rebind.example", pinned_ip="93.184.216.34", context=tls_ctx, timeout=5
+    )
+    conn2._create_connection = fake_create_connection
+    conn2.connect()
+    assert created == [("93.184.216.34", 443)]
+    assert conn2.host == "rebind.example"
+    assert tls_ctx.server_hostname == "rebind.example"
+
+
+def test_redirect_revalidates_and_repins_relative_location():
+    import services
+
+    pin = services._PinState("93.184.216.34")
+    handler = services._SafeRedirectHandler(pin)
+    req = urllib.request.Request("https://a.example/start")
+    req.redirect_dict = {}
+    with patch(
+        "services._resolve_addrinfo",
+        return_value=[(2, 1, 6, "", ("93.184.216.35", 443))],
+    ) as dns:
+        new_req = handler.redirect_request(req, None, 302, "Found", {}, "/next")
+    assert new_req.full_url == "https://a.example/next"
+    assert pin.ip == "93.184.216.35"
+    assert dns.call_args[0][0] == "a.example"
+
+
+def test_redirect_blocks_http_downgrade_credentials_ports_and_private_targets():
+    import services
+
+    handler = services._SafeRedirectHandler(services._PinState("93.184.216.34"))
+    req = urllib.request.Request("https://public.example/recipe")
+    req.redirect_dict = {}
+    with patch("services._resolve_addrinfo", side_effect=_public_addrinfo):
+        for bad in (
+            "http://public.example/recipe",
+            "http://169.254.169.254/latest/meta-data/",
+            "https://user:pass@public.example/recipe",
+            "https://public.example:8443/recipe",
+            "ftp://public.example/recipe",
+        ):
+            with pytest.raises(urllib.error.URLError):
+                handler.redirect_request(req, None, 302, "Found", {}, bad)
+
+
+def test_safe_urlopen_requires_https_with_localhost_dev_exception(monkeypatch):
+    import services
+
+    monkeypatch.delenv("FRIDGETRACK_ALLOW_INSECURE_IMPORT", raising=False)
+    with pytest.raises(ValueError, match="only https"):
+        services._safe_urlopen("http://public.example/recipe")
+    monkeypatch.setenv("FRIDGETRACK_ALLOW_INSECURE_IMPORT", "1")
+    with pytest.raises(ValueError, match="only https"):
+        services._safe_urlopen("http://public.example/recipe")
+    with (
+        patch(
+            "services._resolve_addrinfo",
+            return_value=[(2, 1, 6, "", ("127.0.0.1", 80))],
+        ),
+        patch("services._build_opener") as mock_opener,
+    ):
+        services._safe_urlopen("http://localhost:8790/recipe")
+    assert mock_opener.call_count == 1
+
+
+@pytest.mark.parametrize(
+    "bad_url",
+    [
+        "https://localhost./",
+        "https://metadata.google.internal./computeMetadata/v1/",
+        "https://foo.local./",
+        "https://0177.0.0.1/",
+        "https://2130706433/",
+        "https://0x7f000001/",
+        "https://127.1/",
+        "https://0/",
+    ],
+)
+def test_import_rejects_trailing_dot_bypass_and_numeric_alternate_ipv4(client, bad_url):
+    with patch("services._resolve_addrinfo", side_effect=_public_addrinfo) as dns, patch(
+        "services._build_opener"
+    ) as mock_opener:
+        r1 = client.post("/api/recipes/import", json={"url": bad_url})
+        r2 = client.post("/api/recipes/import-async", json={"url": bad_url})
+    assert r1.status_code == 422, (bad_url, r1.status_code, r1.json())
+    assert r2.status_code == 422, (bad_url, r2.status_code, r2.json())
+    mock_opener.assert_not_called()
+    assert dns.call_count == 0
+
+
+def test_hostname_trailing_dot_normalized_before_dns():
+    import services
+
+    with patch("services._resolve_addrinfo", side_effect=_public_addrinfo) as dns:
+        assert services._validate_safe_host("public.example.") == "93.184.216.34"
+    assert dns.call_args[0][0] == "public.example"
+
+
+def test_import_rejects_dns_with_any_private_answer():
+    import services
+
+    mixed = [
+        (2, 1, 6, "", ("93.184.216.34", 443)),
+        (2, 1, 6, "", ("169.254.169.254", 443)),
+    ]
+    with patch("services._resolve_addrinfo", return_value=mixed):
+        with pytest.raises(ValueError, match="non-global"):
+            services._validate_safe_host("mixed.example")
+
+
+def test_instagram_url_is_anchored_and_embed_bounds_read_and_decompression():
+    import services
+
+    assert services._is_instagram_url("https://www.instagram.com/reel/ABC123/")
+    assert services._is_instagram_url("https://instagram.com/p/ABC_123/?igsh=xyz")
+    assert not services._is_instagram_url(
+        "https://evil.example/?x=https://instagram.com/reel/ABC123/"
+    )
+    assert not services._is_instagram_url("https://instagram.com.evil.example/reel/ABC123/")
+
+    class BigResp:
+        headers = {"Content-Length": str(2 * 1024 * 1024 + 1)}
+
+        def read(self, size=-1):
+            return b"x" * (size if size > 0 else 0)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    with patch("services._safe_urlopen", return_value=BigResp()):
+        with pytest.raises(ValueError, match="response too large"):
+            services._embed_instagram_metadata("https://www.instagram.com/reel/ABC123/")
+
+    bomb = gzip.compress(b"A" * (1024 * 1024))
+
+    class BombResp:
+        headers = {
+            "Content-Encoding": "gzip",
+            "get": lambda self, k, default=None: "gzip" if k == "Content-Encoding" else default,
+            "get_content_charset": lambda self: "utf-8",
+        }
+
+        def read(self, size=-1):
+            return bomb[:size] if size and size > 0 else bomb
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    with patch("services._safe_urlopen", return_value=BombResp()):
+        with pytest.raises(ValueError, match="decompression ratio too large"):
+            services._embed_instagram_metadata("https://www.instagram.com/reel/ABC123/")
+
+
+def test_openfoodfacts_bounds_outbound_read():
+    import services
+
+    class BigResp:
+        status = 200
+        headers = {}
+
+        def read(self, size=-1):
+            return b"x" * (size if size > 0 else 0)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    with patch("services._safe_urlopen", return_value=BigResp()) as mock_open:
+        payload, transient = services._request_openfoodfacts(
+            "https://world.openfoodfacts.org/api/v2/product/123.json"
+        )
+    assert payload is None and transient is True
+    assert mock_open.call_count == 1
+
+
+@pytest.mark.parametrize(
+    "bad_url",
+    [
+        "https://user:pass@github.com/Nio20-max/FridgeTrack/releases/download/v1/FridgeTrack.apk",
+        "https://user@objects.githubusercontent.com/FridgeTrack.apk",
+        "https://github.com:8443/Nio20-max/FridgeTrack/releases/download/v1/FridgeTrack.apk",
+        "https://objects.githubusercontent.com:8443/FridgeTrack.apk",
+        "https://evil.githubusercontent.com/FridgeTrack.apk",
+        "http://objects.githubusercontent.com/FridgeTrack.apk",
+    ],
+)
+def test_is_allowed_apk_url_rejects_credentials_ports_and_wrong_hosts(bad_url):
+    assert app_module._is_allowed_apk_url(bad_url) is False
+
+
+@pytest.mark.parametrize(
+    "good_url",
+    [
+        "https://github.com/Nio20-max/FridgeTrack/releases/download/v1/FridgeTrack.apk",
+        "https://objects.githubusercontent.com/github-release-download?foo=bar",
+    ],
+)
+def test_is_allowed_apk_url_accepts_expected_hosts(good_url):
+    assert app_module._is_allowed_apk_url(good_url) is True
+
+
+def test_h4_non_loopback_host_off_mode_never_reflects_origin(auth_client: TestClient, monkeypatch):
+    """Public vhost in off/token mode must not grant wildcard/reflected CORS (H4)."""
+    monkeypatch.delenv("FRIDGETRACK_AUTH_ORIGIN", raising=False)
+    r = auth_client.get(
+        "/api/health",
+        headers={"Host": "fridge.example.org", "Origin": "https://evil.example"},
+    )
+    assert r.status_code == 200
+    assert "access-control-allow-origin" not in r.headers
+    assert r.headers.get("vary") == "Origin"
+
+    preflight = auth_client.options(
+        "/api/items",
+        headers={
+            "Host": "fridge.example.org",
+            "Origin": "https://evil.example",
+            "Access-Control-Request-Method": "GET",
+        },
+    )
+    assert preflight.status_code == 204
+    assert "access-control-allow-origin" not in preflight.headers
+
+    # Loopback Host keeps legacy self-hosted off-mode behavior.
+    local = auth_client.get(
+        "/api/health",
+        headers={"Host": "localhost:8790", "Origin": "https://evil.example"},
+    )
+    assert local.headers.get("access-control-allow-origin") == "https://evil.example"
+
+
+def test_auth_accounts_public_auth_endpoints_enforce_origin(auth_client: TestClient, monkeypatch):
+    """Regression: /api/auth/register and /api/auth/login must fail closed on
+    mismatched Origin in accounts mode (they are public prefixes but still
+    state-changing credential endpoints). Non-browser clients without Origin
+    must keep working."""
+    monkeypatch.setenv("FRIDGETRACK_AUTH_MODE", "accounts")
+    monkeypatch.setenv("FRIDGETRACK_AUTH_ORIGIN", "https://fridge.example.org")
+
+    # Mismatched Origin -> 403 (fail closed) for register and login
+    bad_reg = auth_client.post(
+        "/api/auth/register",
+        json={"username": "evilreg", "password": "EvilPass123"},
+        headers={"Origin": "https://evil.example"},
+    )
+    assert bad_reg.status_code == 403
+    assert bad_reg.json() == {"detail": "Origin not allowed"}
+
+    bad_login = auth_client.post(
+        "/api/auth/login",
+        json={"username": "nobody", "password": "WrongPass123"},
+        headers={"Origin": "https://evil.example"},
+    )
+    assert bad_login.status_code == 403
+    assert bad_login.json() == {"detail": "Origin not allowed"}
+
+    # Matching Origin -> works normally
+    good_reg = auth_client.post(
+        "/api/auth/register",
+        json={"username": "alice", "password": "AlicePass123"},
+        headers={"Origin": "https://fridge.example.org"},
+    )
+    assert good_reg.status_code == 201
+    assert good_reg.json()["username"] == "alice"
+    assert good_reg.json()["access_token"]
+
+    good_login = auth_client.post(
+        "/api/auth/login",
+        json={"username": "alice", "password": "AlicePass123"},
+        headers={"Origin": "https://fridge.example.org"},
+    )
+    assert good_login.status_code == 200
+    assert good_login.json()["access_token"]
+
+    # No Origin header (non-browser clients like Android app / curl) -> works normally
+    no_origin_reg = auth_client.post(
+        "/api/auth/register",
+        json={"username": "bob", "password": "BobPass456"},
+    )
+    assert no_origin_reg.status_code == 201
+    assert no_origin_reg.json()["username"] == "bob"
+
+    no_origin_login = auth_client.post(
+        "/api/auth/login",
+        json={"username": "bob", "password": "BobPass456"},
+    )
+    assert no_origin_login.status_code == 200
+    assert no_origin_login.json()["access_token"]
+
+
+def test_auth_public_auth_origin_check_only_in_accounts_mode(auth_client: TestClient, monkeypatch):
+    """The stricter public-auth Origin check must not break off/token mode or
+    accounts mode without an origin configured (startup would reject missing
+    origin in accounts mode, but middleware should be defensive/no-op there)."""
+    # off mode: no origin enforcement at all
+    monkeypatch.setenv("FRIDGETRACK_AUTH_MODE", "off")
+    monkeypatch.delenv("FRIDGETRACK_AUTH_ORIGIN", raising=False)
+    # register/login are 404 in off mode, but importantly NOT 403 due to origin
+    r = auth_client.post(
+        "/api/auth/login",
+        json={"username": "nobody", "password": "WrongPass123"},
+        headers={"Origin": "https://evil.example"},
+    )
+    assert r.status_code == 404
+
+    # token mode: origin enforcement is not applied (token mode keeps existing behavior)
+    monkeypatch.setenv("FRIDGETRACK_AUTH_MODE", "token")
+    monkeypatch.setenv("FRIDGETRACK_API_TOKEN", "super-secret-token")
+    monkeypatch.setenv("FRIDGETRACK_AUTH_ORIGIN", "https://fridge.example.org")
+    # /api/auth/login is 404 in token mode (accounts-only endpoint), not 403
+    r2 = auth_client.post(
+        "/api/auth/login",
+        json={"username": "nobody", "password": "WrongPass123"},
+        headers={"Origin": "https://evil.example"},
+    )
+    assert r2.status_code == 404
+    # token-mode data endpoints still enforce origin as before (existing behavior)
+    denied = auth_client.post(
+        "/api/items",
+        json={"name": "X"},
+        headers={"Authorization": "Bearer super-secret-token", "Origin": "https://evil.example"},
+    )
+    assert denied.status_code == 403
+
+
+def test_m1_safe_urlopen_rejects_non_default_https_port(monkeypatch):
+    """Initial URL must reject non-default ports like _SafeRedirectHandler does (M1)."""
+    import services
+
+    monkeypatch.delenv("FRIDGETRACK_ALLOW_INSECURE_IMPORT", raising=False)
+    with (
+        patch("services._resolve_addrinfo", side_effect=_public_addrinfo) as dns,
+        patch("services._build_opener") as mock_opener,
+    ):
+        with pytest.raises(ValueError, match="non-default port"):
+            services._safe_urlopen("https://public.example:8443/x")
+    dns.assert_not_called()
+    mock_opener.assert_not_called()

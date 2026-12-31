@@ -7,7 +7,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.OptIn
 import androidx.camera.core.CameraSelector
-import androidx.camera.core.ExperimentalGetImage
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
@@ -68,6 +67,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusState
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
@@ -78,8 +79,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import com.google.mlkit.vision.barcode.BarcodeScanning
-import com.google.mlkit.vision.common.InputImage
+import de.fridgetrack.app.ocr.BarcodeDecoder
 import de.fridgetrack.app.model.InventoryItem
 import de.fridgetrack.app.model.ScanEvent
 import de.fridgetrack.app.model.ScanMode
@@ -108,6 +108,7 @@ fun ScannenScreen(
     var manualCode by remember { mutableStateOf("") }
     var hardwareBuffer by remember { mutableStateOf("") }
     var lastHardwareScanMs by remember { mutableLongStateOf(0L) }
+    var manualFieldFocused by remember { mutableStateOf(false) }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -120,6 +121,10 @@ fun ScannenScreen(
         modifier = modifier
             .fillMaxSize()
             .onPreviewKeyEvent { keyEvent ->
+                // When the manual field is focused, let it process typed characters and the
+                // Enter/Send action itself; capturing keys here would double-process input
+                // from Bluetooth HID scanners that act as a keyboard.
+                if (manualFieldFocused) return@onPreviewKeyEvent false
                 // Support USB / Bluetooth HID barcode scanners sending Enter-terminated characters
                 val native = keyEvent.nativeKeyEvent
                 if (keyEvent.type == KeyEventType.KeyUp) {
@@ -324,7 +329,14 @@ fun ScannenScreen(
                                     }
                                 }
                             ),
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier
+                                .weight(1f)
+                                .onFocusChanged { focusState: FocusState ->
+                                    if (focusState.isFocused != manualFieldFocused) {
+                                        manualFieldFocused = focusState.isFocused
+                                        hardwareBuffer = ""
+                                    }
+                                }
                         )
                         FilledIconButton(
                             onClick = {
@@ -517,23 +529,19 @@ private fun looksLikeUnknownProduct(name: String): Boolean {
     return lower.startsWith("artikel ") || lower == "unbekannter artikel" || lower == "sonstiges"
 }
 
-@OptIn(ExperimentalGetImage::class)
 @Composable
 private fun CameraBarcodePreview(
     onBarcodeDetected: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val executor = remember { Executors.newSingleThreadExecutor() }
-    val scanner = remember { BarcodeScanning.getClient() }
     var lastCode by remember { mutableStateOf("") }
     var lastEmitMs by remember { mutableLongStateOf(0L) }
 
     DisposableEffect(Unit) {
         onDispose {
             executor.shutdown()
-            scanner.close()
         }
     }
 
@@ -552,26 +560,17 @@ private fun CameraBarcodePreview(
                     .build()
                     .also { imageAnalysis ->
                         imageAnalysis.setAnalyzer(executor) { imageProxy ->
-                            val mediaImage = imageProxy.image
-                            if (mediaImage != null) {
-                                val inputImage = InputImage.fromMediaImage(
-                                    mediaImage,
-                                    imageProxy.imageInfo.rotationDegrees
-                                )
-                                scanner.process(inputImage)
-                                    .addOnSuccessListener { barcodes ->
-                                        val value = barcodes.firstOrNull()?.rawValue
-                                        val now = System.currentTimeMillis()
-                                        if (!value.isNullOrBlank() && (value != lastCode || now - lastEmitMs > 2500)) {
-                                            lastCode = value
-                                            lastEmitMs = now
-                                            onBarcodeDetected(value)
-                                        }
+                            try {
+                                val value = BarcodeDecoder.decode(imageProxy)
+                                val now = System.currentTimeMillis()
+                                if (!value.isNullOrBlank() && (value != lastCode || now - lastEmitMs > 2500)) {
+                                    lastCode = value
+                                    lastEmitMs = now
+                                    ContextCompat.getMainExecutor(ctx).execute {
+                                        onBarcodeDetected(value)
                                     }
-                                    .addOnCompleteListener {
-                                        imageProxy.close()
-                                    }
-                            } else {
+                                }
+                            } finally {
                                 imageProxy.close()
                             }
                         }

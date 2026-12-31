@@ -1,0 +1,5 @@
+• Optional authentication modes (no login, shared token, multi-user accounts) with fail-closed configuration.
+• Hardened public endpoints against hostile Origin headers and DNS-rebinding / SSRF attacks.
+• Verified GitHub Releases in-app updater with mandatory SHA-256 APK digest check.
+• LAN cleartext HTTP opt-in restricted to private RFC1918 / *.local addresses; HTTPS required for public servers.
+• UI and stability improvements.

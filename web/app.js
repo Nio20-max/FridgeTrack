@@ -7,6 +7,7 @@
 
 const API_BASE = '/api';
 const THEME_KEY = 'fridgetrack_theme';
+const AUTH_TOKEN_KEY = 'fridgetrack.app.access_token';
 const THEME_ORDER = ['system', 'light', 'dark'];
 const THEME_LABELS = { system: 'System', light: 'Hell', dark: 'Dunkel' };
 
@@ -29,6 +30,10 @@ const DAY_NAMES = ['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'];
 
 const state = {
   activeTab: 'inventory',
+  authConfig: { auth_required: false, auth_mode: 'off', mode: 'off', registration_enabled: true, login_endpoint: '/api/auth/login' },
+  authToken: (function(){ try { return sessionStorage.getItem(AUTH_TOKEN_KEY) || ''; } catch { return ''; } })(),
+  authUser: null,
+  authMode: 'off',
   items: [],
   inventoryLoading: true,
   inventoryLocation: 'all',
@@ -97,6 +102,27 @@ function escapeHtml(value) {
   return String(value ?? '')
     .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+
+/* Only allow trusted absolute http(s) URLs from recipe data.
+   Reject javascript:, data:, vbscript:, file:, protocol-relative and any other scheme.
+   Plain http:// is permitted only for local/self-hosted loopback origins. */
+function safeRecipeUrl(value) {
+  if (value == null) return '';
+  const raw = String(value).trim();
+  if (!raw) return '';
+  let parsed;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    return '';
+  }
+  if (parsed.protocol === 'https:') return parsed.href;
+  if (parsed.protocol === 'http:') {
+    const host = parsed.hostname.toLowerCase();
+    if (host === 'localhost' || host === '127.0.0.1' || host === '[::1]') return parsed.href;
+  }
+  return '';
 }
 
 function formatCurrency(amount) {
@@ -192,9 +218,38 @@ function setConnectionStatus(online, errorText = '') {
 }
 
 async function apiFetch(path, options = {}) {
-  const url = path.startsWith('http') ? path : `${API_BASE}${path}`;
-  const config = { headers: { 'Content-Type': 'application/json', ...(options.headers || {}) }, ...options };
+  // Never send API credentials over plain http:// to a remote origin.
+  let url;
+  if (/^https?:\/\//i.test(path)) {
+    const parsed = new URL(path);
+    const isLocal = parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1' || parsed.hostname === '[::1]';
+    if (parsed.protocol !== 'https:' && !isLocal) {
+      throw new Error('Unsichere HTTP-API-Origin abgelehnt');
+    }
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      throw new Error('Ungültige API-Origin');
+    }
+    url = parsed.href;
+  } else {
+    url = `${API_BASE}${path}`;
+  }
+  let isApi = true;
+  if (/^https?:\/\//i.test(path)) {
+    try {
+      const u = new URL(path, window.location.origin);
+      isApi = u.origin === window.location.origin && (u.pathname === '/api' || u.pathname.startsWith('/api/'));
+    } catch { isApi = false; }
+  }
+  const headers = { 'Content-Type': 'application/json', ...(options.headers || {}) };
+  if (state.authToken && isApi) headers.Authorization = 'Bearer ' + state.authToken;
+  const { headers: _h, ...rest } = options;
+  const config = { ...rest, headers };
   const res = await fetch(url, config);
+  if (res.status === 401 && state.authConfig && state.authConfig.auth_required) {
+    clearAuthToken();
+    showAuthOverlay();
+    throw new Error('Nicht angemeldet');
+  }
   if (!res.ok) {
     let msg = `HTTP ${res.status}`;
     try {
@@ -341,7 +396,7 @@ function renderInventory() {
         <h3>${hasItems ? 'Keine passenden Artikel' : 'Dein Kühlschrank ist noch leer'}</h3>
         <p>${hasItems ? 'Passe Suche oder Filter an, um deinen Bestand zu sehen.' : 'Füge deinen ersten Artikel hinzu oder scanne einen Barcode, um loszulegen.'}</p>
         ${hasItems ? '<button type="button" class="btn btn-secondary" id="btn-clear-inv-filters">Filter zurücksetzen</button>'
-          : '<div class="empty-actions"><button type="button" class="btn btn-primary" onclick="openItemModal()">Ersten Artikel hinzufügen</button><button type="button" class="btn btn-secondary" onclick="switchTab(\'scan\')">Barcode scannen</button></div>'}
+          : '<div class="empty-actions"><button type="button" class="btn btn-primary" data-action="add-first-item">Ersten Artikel hinzufügen</button><button type="button" class="btn btn-secondary" data-action="tab-scan">Barcode scannen</button></div>'}
       </div>`;
     return;
   }
@@ -830,8 +885,8 @@ function normalizeRecipe(raw) {
     servings: Number(raw.servings ?? 2),
     instructions: raw.instructions || '',
     steps: normalizeSteps(raw.steps, raw.instructions),
-    image_url: raw.image_url || raw.imageUrl || '',
-    source_url: raw.source_url || raw.sourceUrl || '',
+    image_url: safeRecipeUrl(raw.image_url || raw.imageUrl || ''),
+    source_url: safeRecipeUrl(raw.source_url || raw.sourceUrl || ''),
     ingredients,
     match_percentage: Math.round(Number(matchPct) || 0),
     expiring_match_count: Math.max(0, Number(raw.expiring_match_count ?? 0) || 0),
@@ -869,8 +924,8 @@ function renderRecipes() {
         <h3>Noch keine Rezepte gespeichert</h3>
         <p>Lege dein erstes Rezept an oder importiere eins von Chefkoch — dann siehst du sofort, welche Zutaten schon da sind.</p>
         <div class="empty-actions">
-          <button type="button" class="btn btn-primary" onclick="openNewRecipeModal()">+ Neues Rezept</button>
-          <button type="button" class="btn btn-secondary" onclick="openImportRecipeModal()">Rezept von Chefkoch importieren</button>
+          <button type="button" class="btn btn-primary" data-action="new-recipe">+ Neues Rezept</button>
+          <button type="button" class="btn btn-secondary" data-action="import-recipe">Rezept von Chefkoch importieren</button>
         </div>
       </div>`;
     return;
@@ -903,15 +958,17 @@ function renderRecipes() {
            <span>◷ Verwertet ${expiringCount} bald ablaufende ${expiringCount === 1 ? 'Zutat' : 'Zutaten'}</span>
            ${expiringNames ? `<span class="leftovers-names">${escapeHtml(expiringNames)}</span>` : ''}
          </div>` : '';
-    const cover = recipe.image_url
-      ? `<img src="${escapeHtml(recipe.image_url)}" alt="${escapeHtml(recipe.title)}" loading="lazy" onerror="this.parentElement.classList.add('image-failed');this.remove();">`
+    const safeImageUrl = safeRecipeUrl(recipe.image_url);
+    const safeSourceUrl = safeRecipeUrl(recipe.source_url);
+    const cover = safeImageUrl
+      ? `<img src="${escapeHtml(safeImageUrl)}" alt="${escapeHtml(recipe.title)}" loading="lazy" data-remove-on-error data-mark-parent-failed>`
       : `<div class="recipe-cover-placeholder"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 2v7c0 1.1.9 2 2 2h4a2 2 0 0 0 2-2V2"/><path d="M7 2v20"/><path d="M21 15V2a5 5 0 0 0-5 5v6c0 1.1.9 2 2 2h3Zm0 0v7"/></svg></div>`;
     return `
       <article class="card recipe-card ${state.useLeftovers && expiringCount > 0 ? 'leftovers-highlight' : ''}" data-open-recipe="${escapeHtml(recipe.id)}" tabindex="0" role="button" aria-label="${escapeHtml(recipe.title)} öffnen">
         <div class="recipe-cover">${cover}
           <div class="recipe-cover-tags">
             <span class="badge ${pct >= 75 ? 'badge-fresh' : pct >= 40 ? 'badge-warning' : 'badge-expired'}">${pct >= 75 ? '✓' : pct >= 40 ? '◷' : '✕'} ${pct}% da</span>
-            ${recipe.source_url ? '<span class="badge badge-neutral">↗ Import</span>' : ''}
+            ${safeSourceUrl ? '<span class="badge badge-neutral">↗ Import</span>' : ''}
           </div>
         </div>
         <div class="recipe-card-body">
@@ -992,8 +1049,10 @@ function renderRecipeDetail() {
       }).join('')}</ol>`;
 
   const missingCount = recipe.ingredients.filter((i) => !i.in_stock).length;
+  const safeImageUrl = safeRecipeUrl(recipe.image_url);
+  const safeSourceUrl = safeRecipeUrl(recipe.source_url);
   body.innerHTML = `
-    ${recipe.image_url ? `<div class="detail-hero"><img src="${escapeHtml(recipe.image_url)}" alt="${escapeHtml(recipe.title)}" onerror="this.remove()"></div>` : ''}
+    ${safeImageUrl ? `<div class="detail-hero"><img src="${escapeHtml(safeImageUrl)}" alt="${escapeHtml(recipe.title)}" data-remove-on-error></div>` : ''}
     ${recipe.description ? `<p class="muted-text" style="margin:0">${escapeHtml(recipe.description)}</p>` : ''}
     <div class="detail-servings-bar">
       <strong>Portionen anpassen</strong>
@@ -1003,7 +1062,7 @@ function renderRecipeDetail() {
         <button type="button" class="stepper-btn" data-detail-servings="1" aria-label="Mehr Personen">+</button>
       </div>
     </div>
-    ${recipe.source_url ? `<a class="source-link" href="${escapeHtml(recipe.source_url)}" target="_blank" rel="noopener noreferrer"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" style="vertical-align:-2px"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg> Quelle: ${escapeHtml((() => { try { return new URL(recipe.source_url).hostname; } catch { return 'Rezept-Link'; } })())} ↗</a>` : ''}
+    ${safeSourceUrl ? `<a class="source-link" href="${escapeHtml(safeSourceUrl)}" target="_blank" rel="noopener noreferrer"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" style="vertical-align:-2px"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg> Quelle: ${escapeHtml(new URL(safeSourceUrl).hostname)} ↗</a>` : ''}
     <section class="detail-section">
       <h3>Zutaten <span class="muted-text">(${recipe.ingredients.length} · skaliert für ${state.detailServings} ${state.detailServings === 1 ? 'Person' : 'Personen'})</span></h3>
       ${ingredientsHtml}
@@ -1126,7 +1185,8 @@ function showImportJobStatus(message, variant = 'info') {
 
 async function handleImportRecipe(event) {
   event.preventDefault();
-  const url = $('#import-url').value.trim();
+  const url = safeRecipeUrl($('#import-url').value.trim());
+  if (!url) { showImportError('Bitte eine gültige https:// Rezept-URL eingeben.'); return; }
   clearImportError();
   showImportJobStatus('');
   const submit = $('#btn-import-submit');
@@ -1247,9 +1307,9 @@ async function pollImportJob(jobId, url) {
 
 async function handleImportRecipeAsync() {
   if (importJobInFlight) return;
-  const url = $('#import-url').value.trim();
+  const url = safeRecipeUrl($('#import-url').value.trim());
   if (!url) {
-    showImportError('Bitte zuerst eine Rezept-URL eingeben.');
+    showImportError('Bitte eine gültige https:// Rezept-URL eingeben.');
     return;
   }
   clearImportError();
@@ -1328,8 +1388,8 @@ async function handleSaveRecipe(event) {
     prep_minutes: Number($('#recipe-prep').value) || 0,
     cook_minutes: Number($('#recipe-cook').value) || 0,
     servings: Number($('#recipe-servings').value) || 2,
-    image_url: $('#recipe-image-url').value.trim() || null,
-    source_url: $('#recipe-source-url').value.trim() || null,
+    image_url: safeRecipeUrl($('#recipe-image-url').value.trim()) || null,
+    source_url: safeRecipeUrl($('#recipe-source-url').value.trim()) || null,
     instructions: $('#recipe-instructions').value.trim() || null,
     steps,
     ingredients,
@@ -1446,7 +1506,7 @@ function renderShopping() {
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><circle cx="9" cy="21" r="1"/><circle cx="20" cy="21" r="1"/><path d="M1 1h4l2.68 13.39a2 2 0 0 0 2 1.61h9.72a2 2 0 0 0 2-1.61L23 6H6"/></svg>
         <h3>Deine Einkaufsliste ist leer</h3>
         <p>Füge oben Artikel hinzu, übernimm fehlende Zutaten aus Rezepten oder erstelle den Wocheneinkauf aus deinem Essensplan.</p>
-        <div class="empty-actions"><button type="button" class="btn btn-primary" onclick="switchTab('meal-plan')">Mahlzeit planen</button><button type="button" class="btn btn-secondary" onclick="switchTab('recipes')">Rezepte ansehen</button></div>
+        <div class="empty-actions"><button type="button" class="btn btn-primary" data-action="tab-meal-plan">Mahlzeit planen</button><button type="button" class="btn btn-secondary" data-action="tab-recipes">Rezepte ansehen</button></div>
       </div>`;
     return;
   }
@@ -1658,7 +1718,7 @@ function renderReceiptsList() {
   if (state.receipts.length === 0) {
     list.innerHTML = `<div class="empty-state compact">
       <p>Noch keine Kassenbons gespeichert. Füge einen Bon ein, um Ausgaben und Kategorien zu verfolgen.</p>
-      <button type="button" class="btn btn-secondary" onclick="openReceiptModal()">Bon scannen / einfügen</button>
+      <button type="button" class="btn btn-secondary" data-action="open-receipt-modal">Bon scannen / einfügen</button>
     </div>`;
     return;
   }
@@ -1888,6 +1948,30 @@ function renderActionQRCodes() {
 /* ==================== Event Wiring & Init ==================== */
 
 function bindEvents() {
+  // Delegated handlers replace inline onclick/onerror so CSP script-src 'self' needs no unsafe-inline.
+  document.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-action]');
+    if (!btn) return;
+    switch (btn.dataset.action) {
+      case 'add-first-item': window.openItemModal(state.items.length === 0 ? null : undefined); break;
+      case 'tab-scan': switchTab('scan'); break;
+      case 'tab-meal-plan': switchTab('meal-plan'); break;
+      case 'tab-recipes': switchTab('recipes'); break;
+      case 'new-recipe': window.openNewRecipeModal(); break;
+      case 'import-recipe': window.openImportRecipeModal(); break;
+      case 'open-receipt-modal': openReceiptModal(); break;
+      default: break;
+    }
+  });
+  document.addEventListener('error', (e) => {
+    const img = e.target;
+    if (!(img instanceof HTMLImageElement)) return;
+    if (img.hasAttribute('data-mark-parent-failed')) {
+      img.parentElement?.classList.add('image-failed');
+    }
+    if (img.hasAttribute('data-remove-on-error')) img.remove();
+  }, true);
+
   $$('[data-tab]').forEach((btn) => btn.addEventListener('click', () => switchTab(btn.dataset.tab)));
   $$('[data-close]').forEach((btn) => btn.addEventListener('click', () => closeModal(btn.dataset.close)));
   $('#btn-refresh-all')?.addEventListener('click', refreshAll);
@@ -2117,8 +2201,68 @@ document.addEventListener('DOMContentLoaded', () => {
   if (tabParam && ['inventory', 'meal-plan', 'recipes', 'shopping', 'expenses', 'scan'].includes(tabParam)) {
     switchTab(tabParam);
   }
-  refreshAll().then(() => {
-    const recipeParam = params.get('recipe');
-    if (recipeParam) openRecipeDetail(recipeParam);
+  // auth helpers
+  function setAuthToken(tok){ state.authToken = tok || ''; try { if (tok) sessionStorage.setItem(AUTH_TOKEN_KEY, tok); else sessionStorage.removeItem(AUTH_TOKEN_KEY); } catch {} }
+  function clearAuthToken(){ setAuthToken(''); state.authUser = null; }
+  async function probeAuthConfig(){ try { const r = await fetch('/api/auth/config'); if (!r.ok) { state.authConfig = {auth_required:false,auth_mode:'off',mode:'off',registration_enabled:true}; return; } const j = await r.json(); state.authConfig = j || state.authConfig; state.authMode = state.authConfig.auth_mode || state.authConfig.mode || 'off'; } catch { state.authConfig = {auth_required:false,auth_mode:'off',mode:'off',registration_enabled:true}; } }
+  function showAuthOverlay(){ const o = document.getElementById('auth-overlay'); if (o) o.hidden = false; updateLogoutVisibility(); }
+  function hideAuthOverlay(){ const o = document.getElementById('auth-overlay'); if (o) o.hidden = true; updateLogoutVisibility(); }
+  async function doLogin(username, password){ const r = await apiFetch('/auth/login', {method:'POST', body: JSON.stringify({username,password})}); setAuthToken(r.access_token); state.authUser = r.user || null; hideAuthOverlay(); await refreshAll(); }
+  async function doRegister(username, password){ const r = await apiFetch('/auth/register', {method:'POST', body: JSON.stringify({username,password})}); setAuthToken(r.access_token); state.authUser = r.user || null; hideAuthOverlay(); await refreshAll(); }
+  async function doLogout(){ try { await apiFetch('/auth/logout', {method:'POST'}); } catch {} clearAuthToken(); showAuthOverlay(); }
+
+  // auth wiring
+  let authRegisterMode = false;
+  const authForm = document.getElementById('auth-form');
+  const authToggle = document.getElementById('auth-toggle-mode');
+  const authSubmit = document.getElementById('auth-submit');
+  const authConfirmRow = document.getElementById('auth-confirm-row');
+  const authError = document.getElementById('auth-error');
+  function setAuthError(msg){ if (authError) authError.textContent = msg || ''; }
+  function validateCreds(u,p){ return u && p && p.length>=10 && /[A-Za-z]/.test(p) && /\d/.test(p); }
+  if (authToggle) authToggle.addEventListener('click', () => {
+    authRegisterMode = !authRegisterMode;
+    if (authConfirmRow) authConfirmRow.hidden = !authRegisterMode;
+    if (authSubmit) authSubmit.textContent = authRegisterMode ? 'Registrieren' : 'Anmelden';
+    if (authToggle) authToggle.textContent = authRegisterMode ? 'Anmelden' : 'Registrieren';
+    setAuthError('');
   });
+  if (authForm) authForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const u = document.getElementById('auth-username').value.trim();
+    const p = document.getElementById('auth-password').value;
+    const p2 = document.getElementById('auth-password2').value;
+    setAuthError('');
+    if (!validateCreds(u,p)) { setAuthError('Benutzername/Passwort ungültig (min. 10 Zeichen, Buchstabe+Ziffer).'); return; }
+    if (authRegisterMode) {
+      if (p !== p2) { setAuthError('Passwörter stimmen nicht überein.'); return; }
+      try { await doRegister(u,p); } catch (err) { setAuthError(err.message || 'Registrierung fehlgeschlagen'); }
+    } else {
+      try { await doLogin(u,p); } catch (err) { setAuthError(err.message || 'Anmeldung fehlgeschlagen'); }
+    }
+  });
+
+  // logout button
+  const logoutBtn = document.getElementById('btn-logout');
+  if (logoutBtn) logoutBtn.addEventListener('click', async () => { await doLogout(); });
+
+  function updateLogoutVisibility(){
+    const lb = document.getElementById('btn-logout');
+    if (!lb) return;
+    const authed = !!(state.authConfig && state.authConfig.auth_required && (state.authConfig.auth_mode||state.authConfig.mode)==='accounts' && state.authToken);
+    lb.hidden = !authed;
+  }
+  // (merged into functions below)
+
+  // startup ordering
+  (async () => {
+    await probeAuthConfig();
+    const accounts = state.authConfig && state.authConfig.auth_required && (state.authConfig.auth_mode||state.authConfig.mode)==='accounts';
+    if (!accounts) { hideAuthOverlay(); await refreshAll(); const recipeParam = new URLSearchParams(window.location.search).get('recipe'); if (recipeParam) openRecipeDetail(recipeParam); return; }
+    if (!state.authToken) { showAuthOverlay(); return; }
+    try { await apiFetch('/auth/me'); hideAuthOverlay(); await refreshAll(); const recipeParam = new URLSearchParams(window.location.search).get('recipe'); if (recipeParam) openRecipeDetail(recipeParam); }
+    catch { clearAuthToken(); showAuthOverlay(); }
+  })();
+
+  // (startup IIFE handles refreshAll + recipe param)
 });

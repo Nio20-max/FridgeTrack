@@ -65,6 +65,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -117,7 +119,7 @@ fun RezepteScreen(
 
     fun runPhotoOcr(uri: Uri) {
         photoLoading = true
-        photoStatus = "Text wird per ML Kit aus dem Foto gelesen…"
+        photoStatus = "Text wird lokal per Tesseract aus dem Foto gelesen…"
         scope.launch {
             PhotoOcr.pruneOldPhotos(context)
             PhotoOcr.recognizeText(context, uri)
@@ -364,15 +366,10 @@ fun RezepteScreen(
     if (showImportDialog) {
         RecipeImportDialog(
             onDismiss = { showImportDialog = false },
-            onImportUrl = { url ->
-                onImportRecipe(url) { result ->
-                    result.onSuccess { draft ->
-                        showImportDialog = false
-                        editorState = EditorTarget.New(draft)
-                    }.onFailure {
-                        showImportDialog = false
-                    }
-                }
+            onImportUrl = { url, onResult -> onImportRecipe(url, onResult) },
+            onImportSuccess = { draft ->
+                showImportDialog = false
+                editorState = EditorTarget.New(draft)
             },
             onImportBackgroundUrl = { url ->
                 showImportDialog = false
@@ -577,7 +574,10 @@ private fun RecipeDetailDialog(
                 ) {
                     Text("Personen", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(onClick = { servings = (servings - 1).coerceAtLeast(1) }) {
+                        IconButton(
+                            onClick = { servings = (servings - 1).coerceAtLeast(1) },
+                            modifier = Modifier.semantics { contentDescription = "Personen verringern" }
+                        ) {
                             Text("−", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                         }
                         Text(
@@ -586,7 +586,10 @@ private fun RecipeDetailDialog(
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier.padding(horizontal = 10.dp)
                         )
-                        IconButton(onClick = { servings = (servings + 1).coerceAtMost(20) }) {
+                        IconButton(
+                            onClick = { servings = (servings + 1).coerceAtMost(20) },
+                            modifier = Modifier.semantics { contentDescription = "Personen erhöhen" }
+                        ) {
                             Text("+", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                         }
                     }
@@ -723,13 +726,15 @@ private fun RecipeDetailDialog(
 @Composable
 private fun RecipeImportDialog(
     onDismiss: () -> Unit,
-    onImportUrl: (String) -> Unit,
+    onImportUrl: (String, (Result<RecipeDraft>) -> Unit) -> Unit,
+    onImportSuccess: (RecipeDraft) -> Unit,
     onImportBackgroundUrl: (String) -> Unit,
     onTakePhoto: () -> Unit,
     onPickGallery: () -> Unit
 ) {
     var url by remember { mutableStateOf("") }
     var loading by remember { mutableStateOf(false) }
+    var importError by remember { mutableStateOf<String?>(null) }
 
     AlertDialog(
         onDismissRequest = { if (!loading) onDismiss() },
@@ -743,14 +748,34 @@ private fun RecipeImportDialog(
                 )
                 OutlinedTextField(
                     value = url,
-                    onValueChange = { url = it },
+                    onValueChange = { url = it; importError = null },
                     label = { Text("Rezept-URL") },
                     placeholder = { Text("https://www.instagram.com/reel/...") },
                     singleLine = true,
+                    isError = importError != null,
                     modifier = Modifier.fillMaxWidth()
                 )
+                if (importError != null) {
+                    Text(
+                        text = importError!!,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = FridgeColors.MagentaExpired
+                    )
+                }
                 Button(
-                    onClick = { loading = true; onImportUrl(url.trim()) },
+                    onClick = {
+                        importError = null
+                        loading = true
+                        onImportUrl(url.trim()) { result ->
+                            loading = false
+                            result.onSuccess { draft ->
+                                importError = null
+                                onImportSuccess(draft)
+                            }.onFailure { err ->
+                                importError = "Import fehlgeschlagen: ${err.localizedMessage ?: "Unbekannt"}"
+                            }
+                        }
+                    },
                     enabled = url.isNotBlank() && !loading,
                     colors = ButtonDefaults.buttonColors(containerColor = FridgeColors.TealFresh),
                     modifier = Modifier.fillMaxWidth(),

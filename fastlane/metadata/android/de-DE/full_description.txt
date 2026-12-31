@@ -1,0 +1,28 @@
+FridgeTrack ist ein selbst gehosteter Vorrats- und Haushaltsmanager. Du betreibst
+das Open-Source-Backend (Python/FastAPI + SQLite, MIT-Lizenz) selbst und verbindest
+diese Android-App mit deinem eigenen Server — ohne Konto bei einem Drittanbieter,
+ohne Cloud und ohne Tracking.
+
+Funktionen:
+• Bestand mit Bereichen (Kühlschrank, Gefrierfach, Vorrat, Bad & Haushalt) und
+  Ablaufdaten, inklusive FEFO-Auslagerung („First Expired, First Out“).
+• Barcode-/QR-Scan per Kamera oder USB-/Bluetooth-HID-Scanner mit automatischer
+  Produktsuche über Open Food Facts, Open Beauty Facts und Open Products Facts.
+• Favoriten und Mindestbestand: unterschreitet ein Artikel die Schwelle, landet
+  die Differenz automatisch auf der Einkaufsliste.
+• Rezepte mit Portionsskalierung, „Reste verwerten“-Filter, URL-/JSON-LD-Import
+  und Wochen-Essensplan mit Ein-Klick-Einkaufsliste.
+• Einkaufsliste mit direktem Abhaken in den Bestand, Belegfoto und
+  Monatsausgaben-Übersicht.
+• Dunkel-/Hell-/Systemdesign und optionale App-Selbstaktualisierung vom eigenen
+  Server (SHA-256-geprüft).
+
+Die Kamera ist optional (android.hardware.camera ist nicht erforderlich): Die App
+funktioniert auch mit angeschlossenem HID-Scanner oder manueller Eingabe.
+
+Quellcode: https://github.com/Nio20-max/FridgeTrack
+Lizenz: MIT
+
+Selbst gehostet / lokal: kein öffentlicher gehosteter Dienst, kein Konto
+erforderlich, kein Impressum erforderlich. Du betreibst deinen eigenen Server
+auf Loopback oder im LAN.

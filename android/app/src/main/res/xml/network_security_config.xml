@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!--
+        Android evaluates network_security_config statically at the network stack,
+        BEFORE OkHttp interceptors run. A base-config with cleartextTrafficPermitted="false"
+        therefore blocks ANY cleartext HTTP to a LAN IP before our opt-in check can run,
+        and Android's <domain> matcher cannot express RFC1918 CIDR ranges or dynamic
+        *.local mDNS hosts without permitting cleartext even when the user toggle is OFF.
+
+        Instead we permit cleartext at the platform layer and enforce the real policy in
+        FridgeApiClient.requireSafeRequest (an OkHttp application interceptor plus explicit
+        guards in requireSecureBase / buildRequest / login / downloadApk):
+          * HTTPS only by default; cleartext allowed ONLY for loopback OR for RFC1918
+            private IPs (10/8, 172.16/12, 192.168/16) and *.local hostnames when the
+            user has explicitly enabled "LAN-Klartext erlauben".
+          * Public hosts, absolute login_endpoint URLs, credentials to non-LAN hosts,
+            and APK downloads (including redirects) remain strictly HTTPS-only.
+          * APK SHA-256 verification is unchanged.
+        Security trade-off: if a future code path performs HTTP outside FridgeApiClient,
+        Android will not block it; all app network traffic is currently confined to
+        FridgeApiClient (the only OkHttp client in the app).
+    -->
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">localhost</domain>
+        <domain includeSubdomains="false">127.0.0.1</domain>
+        <domain includeSubdomains="false">::1</domain>
+    </domain-config>
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

@@ -1,0 +1,95 @@
+name: Bug melden / Bug report
+description: Ein Problem mit FridgeTrack beschreiben / Report a FridgeTrack problem
+title: "[Bug] "
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Bitte keine Passwörter, API-Tokens, Sessions oder privaten Daten einfügen!**
+        **Never include passwords, API tokens, session tokens or private data!**
+
+        Deutsch oder Englisch / German or English is fine.
+
+  - type: dropdown
+    id: component
+    attributes:
+      label: Betroffene Komponente / Component
+      options:
+        - Backend / API
+        - Web-PWA (web/)
+        - Android-App
+        - Docker / Deployment
+        - Dokumentation / Docs
+        - Sonstiges / Other
+    validations:
+      required: true
+
+  - type: dropdown
+    id: auth_mode
+    attributes:
+      label: Auth-Modus / Auth mode
+      description: "FRIDGETRACK_AUTH_MODE (siehe README)"
+      options:
+        - "off (kein Login / no login)"
+        - "token (geteiltes Bearer-Token)"
+        - "accounts (gehostete Konten / hosted accounts)"
+        - "Unbekannt / Not sure"
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: Was passiert? / What happened?
+      description: Kurz und konkret, inklusive erwartetem Verhalten / Expected vs. actual behaviour
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Schritte zum Reproduzieren / Steps to reproduce
+      value: |
+        1.
+        2.
+        3.
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs / Fehlermeldungen (ohne Secrets) / Logs (no secrets)
+      description: Relevante Ausgaben von Backend, Browser-Konsole oder logcat — bitte Tokens und persönliche Daten entfernen.
+      render: text
+    validations:
+      required: false
+
+  - type: input
+    id: version
+    attributes:
+      label: Version / Commit
+      placeholder: "z. B. v2.5.0 / 848918e"
+    validations:
+      required: false
+
+  - type: input
+    id: environment
+    attributes:
+      label: Umgebung / Environment
+      placeholder: "z. B. Python 3.14, Ubuntu 24.04, Android 15, Docker Compose"
+    validations:
+      required: false
+
+  - type: textarea
+    id: security
+    attributes:
+      label: Sicherheitsproblem? / Security issue?
+      description: |
+        **Falls es eine Sicherheitslücke ist, bitte KEIN öffentliches Issue öffnen** —
+        folge [SECURITY.md](../../SECURITY.md) für vertrauliche Meldung.
+        **For security vulnerabilities, do NOT open a public issue** —
+        see [SECURITY.md](../../SECURITY.md) for responsible disclosure.
+    validations:
+      required: false

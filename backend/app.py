@@ -20,7 +20,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from auth import AuthMiddleware, auth_router, init_auth_storage
-from config import get_app_dir, get_auth_mode, get_auth_origin, get_host, get_port, get_web_dir
+from config import get_app_dir, get_auth_mode, get_auth_origin, get_host, get_port, get_web_dir, validate_auth_config
 from db import db_session, init_db, utc_now_iso
 from models import (
     HealthResponse,
@@ -149,8 +149,13 @@ def _insert_recipe(conn, payload: RecipeImportRequest | RecipeCreate | dict[str,
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    # Fail closed on auth misconfiguration before serving any request.
+    try:
+        mode = validate_auth_config()
+    except ValueError as exc:
+        raise RuntimeError(f"Invalid auth configuration: {exc}") from exc
     init_db()
-    if get_auth_mode() == "accounts":
+    if mode == "accounts":
         init_auth_storage()
     yield
 
@@ -158,10 +163,28 @@ async def lifespan(_app: FastAPI):
 app = FastAPI(title="FridgeTrack API", version="1.0.0", lifespan=lifespan)
 
 class DynamicCORSMiddleware:
-    """CORS with no wildcard in accounts mode; evaluated per request so env changes apply."""
+    """CORS evaluated per request so env changes apply.
+
+    Public vhost deployment requires FRIDGETRACK_AUTH_MODE=accounts with an exact
+    FRIDGETRACK_AUTH_ORIGIN; off/token wildcard CORS is restricted to loopback Hosts.
+    """
 
     def __init__(self, inner_app: Any):
         self.app = inner_app
+
+    @staticmethod
+    def _is_loopback_host(host_header: str) -> bool:
+        host = host_header.strip().lower()
+        # Strip optional port and brackets (IPv6 literal), reject anything else.
+        if host.startswith("["):
+            bracket_end = host.find("]")
+            if bracket_end == -1:
+                return False
+            return host[1:bracket_end] == "::1" and (
+                bracket_end + 1 == len(host) or host[bracket_end + 1:].startswith(":")
+            )
+        host = host.split(":", 1)[0]
+        return host in ("localhost", "127.0.0.1", "::1")
 
     async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
         if scope.get("type") != "http":
@@ -170,7 +193,20 @@ class DynamicCORSMiddleware:
         headers = dict(scope.get("headers", []))
         origin = headers.get(b"origin", b"").decode("latin-1")
         mode = get_auth_mode()
-        allowed: str | None = "*" if mode != "accounts" else (get_auth_origin() or None)
+        host_header = headers.get(b"host", b"").decode("latin-1")
+        # TestClient uses Host: testserver for loopback-bound test apps.
+        loopback_host = self._is_loopback_host(host_header) or host_header.strip().lower() == "testserver"
+        configured_origin = get_auth_origin() or None
+        if mode == "accounts":
+            allowed: str | None = configured_origin
+        elif loopback_host:
+            # Self-hosted loopback dev/test (or loopback-bound app with no configured
+            # origin): wildcard reflection stays available only for loopback Hosts.
+            allowed = "*"
+        else:
+            # Non-loopback Host: no wildcard/reflection; require an exact configured
+            # FRIDGETRACK_AUTH_ORIGIN (public vhost must use FRIDGETRACK_AUTH_MODE=accounts).
+            allowed = configured_origin
         if allowed is None or (allowed != "*" and origin.rstrip("/") != allowed):
             # Never forward a disallowed preflight to the auth middleware (which
             # would return 401); browsers simply get no CORS grant.
@@ -246,8 +282,8 @@ LEGACY_LOCAL_APK_URL = "/api/app/latest.apk"
 ALLOWED_GITHUB_APK_HOSTS = {"github.com", "objects.githubusercontent.com"}
 
 DEFAULT_APP_METADATA: dict[str, Any] = {
-    "version_code": 2,
-    "version_name": "2.1.0",
+    "version_code": 6,
+    "version_name": "2.5.0",
     "apk_url": LEGACY_LOCAL_APK_URL,
     "changelog": "",
 }
@@ -357,7 +393,18 @@ def _is_allowed_apk_url(url: str) -> bool:
         return False
     if parsed.scheme.lower() != "https" or not parsed.hostname:
         return False
+    if parsed.username or parsed.password:
+        return False
+    try:
+        port = parsed.port
+    except ValueError:
+        return False
+    if port not in (None, 443):
+        return False
     host = parsed.hostname.lower()
+    if host.endswith("."):
+        host = host[:-1]
+    # Align with Android: github.com / *.github.com, and exact objects.githubusercontent.com
     return host in ALLOWED_GITHUB_APK_HOSTS or host.endswith(".github.com")
 
 

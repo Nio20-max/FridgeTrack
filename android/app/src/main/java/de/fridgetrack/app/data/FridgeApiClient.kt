@@ -13,6 +13,7 @@ import de.fridgetrack.app.model.ShoppingItem
 import de.fridgetrack.app.model.StorageLocation
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -31,26 +32,133 @@ import java.time.temporal.ChronoUnit
 import java.util.concurrent.TimeUnit
 import kotlin.math.roundToInt
 
-class FridgeApiClient {
+class FridgeApiClient(
+    /** Opt-in for cleartext HTTP to RFC1918 private IPs and *.local mDNS hostnames. */
+    allowLanCleartext: Boolean = false
+) {
+    @Volatile
+    var allowLanCleartext: Boolean = allowLanCleartext
+        private set
+
+    /** Called by the repository/UI whenever settings change. */
+    fun setAllowLanCleartext(enabled: Boolean) {
+        allowLanCleartext = enabled
+    }
+
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+
+    private val safeRequestInterceptor = { chain: okhttp3.Interceptor.Chain ->
+        val request = chain.request()
+        requireSafeRequest(request.url, request.header("Authorization") != null)
+        chain.proceed(request)
+    }
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(2500, TimeUnit.MILLISECONDS)
         .readTimeout(5000, TimeUnit.MILLISECONDS)
         .writeTimeout(5000, TimeUnit.MILLISECONDS)
+        // Application interceptor fails fast before any socket is opened;
+        // network interceptor also checks every redirect hop.
+        .addInterceptor(safeRequestInterceptor)
+        .addNetworkInterceptor(safeRequestInterceptor)
         .build()
 
-    /** APK downloads follow redirects manually with a strict host allowlist. */
+    /** APK downloads follow redirects manually with a strict host allowlist, HTTPS only. */
     private val apkDownloadClient = OkHttpClient.Builder()
         .connectTimeout(2500, TimeUnit.MILLISECONDS)
         .readTimeout(30000, TimeUnit.MILLISECONDS)
         .writeTimeout(5000, TimeUnit.MILLISECONDS)
         .followRedirects(false)
         .followSslRedirects(false)
+        .addInterceptor { chain ->
+            val request = chain.request()
+            require(request.url.scheme.equals("https", ignoreCase = true)) {
+                "APK-Download nur über HTTPS erlaubt – Installation abgebrochen"
+            }
+            requireSafeRequest(request.url, carriesCredentials = false, requireHttps = true)
+            chain.proceed(request)
+        }
         .build()
 
+    /** Loopback hosts are always allowed cleartext (they never leave the device). */
+    private fun isLoopbackHost(host: String): Boolean {
+        val normalized = host.trim().lowercase().removePrefix("[").removeSuffix("]").trimEnd('.')
+        return normalized == "localhost" || normalized == "127.0.0.1" || normalized == "::1"
+    }
+
+    /**
+     * RFC1918 private IPv4 addresses (10/8, 172.16/12, 192.168/16) and *.local mDNS names.
+     * Hosts are already canonicalized by HttpUrl (e.g. hex/decimal IPv4 forms are normalized).
+     */
+    private fun isPrivateLanHost(host: String): Boolean {
+        val normalized = host.trim().lowercase().removePrefix("[").removeSuffix("]").trimEnd('.')
+        if (normalized.endsWith(".local")) {
+            return normalized.length > ".local".length &&
+                normalized.dropLast(".local".length).none { it == '.' }
+        }
+        val parts = normalized.split(".")
+        if (parts.size != 4) return false
+        val octets = parts.map { it.toIntOrNull() ?: return false }
+        if (octets.any { it < 0 || it > 255 }) return false
+        return when (octets[0]) {
+            10 -> true
+            172 -> octets[1] in 16..31
+            192 -> octets[1] == 168
+            else -> false
+        }
+    }
+
+    /** True when cleartext to this host would be permitted under the current settings. */
+    fun isCleartextAllowedFor(host: String): Boolean {
+        val normalized = host.trim().lowercase().removePrefix("[").removeSuffix("]").trimEnd('.')
+        return isLoopbackHost(normalized) ||
+            (allowLanCleartext && isPrivateLanHost(normalized))
+    }
+
+    /**
+     * Enforces the app's transport security policy on every request (including redirects).
+     * [requireHttps] is used for APK downloads, which stay HTTPS-only regardless of opt-in.
+     */
+    private fun requireSafeRequest(
+        url: HttpUrl,
+        carriesCredentials: Boolean,
+        requireHttps: Boolean = false
+    ) {
+        val isHttps = url.scheme.equals("https", ignoreCase = true)
+        val isHttp = url.scheme.equals("http", ignoreCase = true)
+        require(isHttps || isHttp) {
+            "Nicht unterstütztes Protokoll (${url.scheme}) blockiert"
+        }
+        val loopback = isLoopbackHost(url.host)
+        val lanOptIn = allowLanCleartext && isPrivateLanHost(url.host)
+        val cleartextAllowed = !requireHttps && (loopback || lanOptIn)
+        if (!isHttps && !cleartextAllowed) {
+            val hint = if (!requireHttps && allowLanCleartext) {
+                " – LAN-Klartext gilt nur für RFC1918-IPs und *.local"
+            } else {
+                " – aktiviere „LAN-Klartext erlauben“ für lokale Server (10/8, 172.16/12, 192.168/16, *.local)"
+            }
+            error("Unsichere Klartext-Verbindung zu ${url.host} blockiert: nur HTTPS für entfernte Server erlaubt$hint")
+        }
+        if (carriesCredentials && !isHttps && !cleartextAllowed) {
+            error("Zugangsdaten dürfen nicht unverschlüsselt an entfernte Hosts gesendet werden")
+        }
+    }
+
+    /** Validates the configured base URL and returns its trimmed form. */
+    private fun requireSecureBase(baseUrl: String): String {
+        val clean = baseUrl.trim().trimEnd('/')
+        val parsed = runCatching { clean.toHttpUrl() }
+            .getOrElse { error("Ungültige Backend-URL") }
+        requireSafeRequest(parsed, carriesCredentials = false)
+        return clean
+    }
+
     private fun buildRequest(url: String, token: String): Request.Builder {
-        val builder = Request.Builder().url(url)
+        val parsed = runCatching { url.toHttpUrl() }
+            .getOrElse { error("Ungültige Anfrage-URL") }
+        requireSafeRequest(parsed, carriesCredentials = token.isNotBlank())
+        val builder = Request.Builder().url(parsed)
         if (token.isNotBlank()) {
             builder.addHeader("Authorization", "Bearer ${token.trim()}")
         }
@@ -65,7 +173,7 @@ class FridgeApiClient {
         payload: JSONObject? = null
     ): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
-            val cleanUrl = baseUrl.trimEnd('/')
+            val cleanUrl = requireSecureBase(baseUrl)
             val builder = buildRequest("$cleanUrl$path", token)
             val body = payload?.toString()?.toRequestBody(jsonMediaType)
             val request = when (method) {
@@ -118,7 +226,7 @@ class FridgeApiClient {
     suspend fun getAuthConfig(baseUrl: String, token: String = ""): Result<AuthConfig> =
         withContext(Dispatchers.IO) {
             runCatching {
-                val cleanUrl = baseUrl.trimEnd('/')
+                val cleanUrl = requireSecureBase(baseUrl)
                 val request = buildRequest("$cleanUrl/api/auth/config", token).get().build()
                 client.newCall(request).execute().use { response ->
                     val text = response.body?.string().orEmpty()
@@ -167,18 +275,33 @@ class FridgeApiClient {
         identifier: String,
         password: String
     ): Result<String> {
+        val cleanBase = requireSecureBase(baseUrl)
+        val baseUrlParsed = cleanBase.toHttpUrl()
+        val rawEndpoint = loginEndpoint.trim()
         val path = when {
-            loginEndpoint.startsWith("http://", ignoreCase = true) ||
-                loginEndpoint.startsWith("https://", ignoreCase = true) -> loginEndpoint
-            loginEndpoint.startsWith("/") -> loginEndpoint
-            else -> "/$loginEndpoint"
+            rawEndpoint.startsWith("http://", ignoreCase = true) ||
+                rawEndpoint.startsWith("https://", ignoreCase = true) -> {
+                // Absolute login endpoints must be same-origin HTTPS; never send
+                // credentials to a different host or over cleartext.
+                val absolute = runCatching { rawEndpoint.toHttpUrl() }
+                    .getOrElse { error("Ungültiger Login-Endpunkt") }
+                require(
+                    absolute.scheme.equals("https", ignoreCase = true) &&
+                        baseUrlParsed.scheme.equals("https", ignoreCase = true) &&
+                        absolute.host.equals(baseUrlParsed.host, ignoreCase = true) &&
+                        absolute.port == baseUrlParsed.port
+                ) { "Login-Endpunkt muss HTTPS auf demselben Origin sein" }
+                absolute.toString()
+            }
+            rawEndpoint.startsWith("/") -> rawEndpoint
+            else -> "/$rawEndpoint"
         }
         val payload = JSONObject().apply {
-            put("email", identifier.trim())
             put("username", identifier.trim())
+            put("email", identifier.trim())
             put("password", password)
         }
-        return post(baseUrl, "", path, payload).map { body ->
+        return post(cleanBase, "", path, payload).map { body ->
             val obj = runCatching { JSONObject(body.trim()) }.getOrNull() ?: error("Ungültige Antwort vom Server")
             val token = listOf("token", "access_token", "session_token")
                 .mapNotNull { obj.optString(it, "").takeIf { v -> v.isNotBlank() && v != JSONObject.NULL.toString() } }
@@ -871,12 +994,11 @@ class FridgeApiClient {
                 host.equals(GITHUB_OBJECTS_HOST, ignoreCase = true)
             ) trimmed else ""
         }
-        // Plain http:// absolute URLs are rejected unless explicitly configured.
+        // Plain http:// absolute URLs are never accepted for APK downloads.
         if (trimmed.startsWith("http://", ignoreCase = true)) return ""
         val cleanBase = baseUrl.trim().trimEnd('/')
-        if (!cleanBase.startsWith("https://", ignoreCase = true) &&
-            !cleanBase.startsWith("http://", ignoreCase = true)
-        ) return ""
+        // APK downloads must be HTTPS even when the app talks to a local http:// backend.
+        if (!cleanBase.startsWith("https://", ignoreCase = true)) return ""
         return if (trimmed.startsWith("/")) "$cleanBase$trimmed" else "$cleanBase/$trimmed"
     }
 
@@ -896,6 +1018,9 @@ class FridgeApiClient {
     ): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
             require(url.isNotBlank()) { "Keine APK-URL vorhanden" }
+            val initialApkUrl = runCatching { url.toHttpUrl() }
+                .getOrElse { error("Ungültige APK-URL") }
+            requireSafeRequest(initialApkUrl, carriesCredentials = false, requireHttps = true)
             val expectedHex = normalizeSha256(expectedSha256)
             require(expectedHex != null) {
                 "Kein gültiger SHA-256-Prüfwert für das Update vorhanden – Installation abgebrochen"
@@ -968,14 +1093,14 @@ class FridgeApiClient {
         return ApkOrigin(parsed.scheme, parsed.host, parsed.port)
     }
 
-    /** Same-origin redirects, or HTTPS redirects to GitHub release asset hosts. */
+    /** Same-origin HTTPS redirects, or HTTPS redirects to GitHub release asset hosts. */
     private fun isAllowedApkRedirectTarget(rawUrl: String, origin: ApkOrigin): Boolean {
         val parsed = runCatching { rawUrl.toHttpUrl() }.getOrNull() ?: return false
-        if (parsed.scheme.equals(origin.scheme, ignoreCase = true) &&
+        if (!parsed.scheme.equals("https", ignoreCase = true)) return false
+        if (origin.scheme.equals("https", ignoreCase = true) &&
             parsed.host.equals(origin.host, ignoreCase = true) &&
             parsed.port == origin.port
         ) return true
-        if (!parsed.scheme.equals("https", ignoreCase = true)) return false
         val host = parsed.host.lowercase()
         return host == GITHUB_DOWNLOAD_HOST ||
             host.endsWith(".$GITHUB_DOWNLOAD_HOST") ||

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import gzip
+import http.client
 import html as html_lib
 import json
 import os
@@ -217,7 +218,8 @@ def _request_openfoodfacts(url: str) -> tuple[Optional[dict[str, Any]], bool]:
                 return None, False
             if resp.status != 200:
                 return None, True
-            payload = json.loads(resp.read().decode("utf-8"))
+            body = _read_and_decode_bounded(resp)
+            payload = json.loads(body)
     except urllib.error.HTTPError as exc:
         if exc.code == 404:
             return None, False
@@ -1386,35 +1388,96 @@ def parse_recipe_html(html: str, source_url: str) -> dict[str, Any]:
     raise ValueError("No recipe metadata found")
 
 
-def _decode_http_body(raw: bytes, content_encoding: Optional[str], charset: Optional[str]) -> str:
+MAX_FETCH_BYTES = 2 * 1024 * 1024
+MAX_DECOMPRESSION_RATIO = 20
+
+
+def _max_decoded_bytes(wire_len: int) -> int:
+    """Bound decompressed output to both 2 MiB and 20x the compressed wire size."""
+    return min(MAX_FETCH_BYTES, max(1024, wire_len) * MAX_DECOMPRESSION_RATIO)
+
+
+def _bounded_decompress(raw: bytes, wbits: int, max_length: int) -> bytes:
+    """Decompress with an explicit max_length so a zip bomb cannot allocate unbounded memory."""
+    decomp = zlib.decompressobj(wbits)
+    out = decomp.decompress(raw, max_length)
+    if decomp.unconsumed_tail or (len(out) >= max_length and not decomp.eof):
+        raise ValueError("decompression ratio too large")
+    return out
+
+
+def _decode_http_body(
+    raw: bytes,
+    content_encoding: Optional[str],
+    charset: Optional[str],
+    *,
+    max_length: Optional[int] = None,
+) -> str:
+    limit = max_length if max_length is not None else _max_decoded_bytes(len(raw))
     encoding = (content_encoding or "").strip().lower()
+    decoded = raw
     if "gzip" in encoding:
         try:
-            raw = gzip.decompress(raw)
+            decoded = _bounded_decompress(raw, 16 + zlib.MAX_WBITS, limit)
         except (OSError, EOFError, zlib.error):
             pass
     elif "deflate" in encoding:
-        try:
-            raw = zlib.decompress(raw)
-        except zlib.error:
+        for wbits in (zlib.MAX_WBITS, -zlib.MAX_WBITS):
             try:
-                raw = zlib.decompress(raw, -zlib.MAX_WBITS)
-            except zlib.error:
+                decoded = _bounded_decompress(raw, wbits, limit)
+                break
+            except (OSError, EOFError, zlib.error):
                 pass
+    if len(decoded) > limit or len(decoded) > MAX_FETCH_BYTES:
+        raise ValueError("decompression ratio too large")
     header_charset = (charset or "").strip().lower()
     if not header_charset:
         # Prefer an explicit HTML meta charset if present
-        meta = re.search(rb"""<meta[^>]+charset=["']?([a-zA-Z0-9_-]+)""", raw[:4096], re.IGNORECASE)
+        meta = re.search(rb"""<meta[^>]+charset=["']?([a-zA-Z0-9_-]+)""", decoded[:4096], re.IGNORECASE)
         if meta:
             header_charset = meta.group(1).decode("ascii", errors="ignore").lower()
     for candidate in (header_charset, "utf-8", "cp1252", "latin-1"):
         if not candidate:
             continue
         try:
-            return raw.decode(candidate)
+            return decoded.decode(candidate)
         except (LookupError, UnicodeDecodeError):
             continue
-    return raw.decode("utf-8", errors="replace")
+    return decoded.decode("utf-8", errors="replace")
+
+
+def _read_bounded_response(resp: Any) -> tuple[bytes, Any]:
+    """Read an outbound HTTP response with a hard wire cap and check Content-Length."""
+    headers = getattr(resp, "headers", None)
+    cl = headers.get("Content-Length") if hasattr(headers, "get") else None
+    if cl is not None:
+        try:
+            cl_int = int(cl)
+        except (TypeError, ValueError):
+            cl_int = None
+        if cl_int is not None and cl_int > MAX_FETCH_BYTES:
+            raise ValueError("response too large")
+    try:
+        raw = resp.read(MAX_FETCH_BYTES + 1)
+    except TypeError:  # minimal test doubles with a no-arg read()
+        raw = resp.read()
+    if len(raw) > MAX_FETCH_BYTES:
+        raise ValueError("response too large")
+    return raw, headers
+
+
+def _read_and_decode_bounded(resp: Any) -> str:
+    raw, headers = _read_bounded_response(resp)
+    decoded = _decode_http_body(
+        raw,
+        headers.get("Content-Encoding") if hasattr(headers, "get") else None,
+        headers.get_content_charset() if hasattr(headers, "get_content_charset") else None,
+        max_length=_max_decoded_bytes(len(raw)),
+    )
+    decoded_len = len(decoded.encode("utf-8", "replace"))
+    if decoded_len > MAX_FETCH_BYTES or (raw and decoded_len > max(1024, len(raw)) * MAX_DECOMPRESSION_RATIO):
+        raise ValueError("decompression ratio too large")
+    return decoded
 
 
 _PRIVATE_NETWORKS = [
@@ -1447,48 +1510,184 @@ def _is_safe_ip(ip: str) -> bool:
 _resolve_addrinfo = socket.getaddrinfo
 _build_opener = urllib.request.build_opener
 
+_NUMERIC_IPV4_RE = re.compile(r"^[0-9a-fA-FxX.]+$")
 
-def _validate_safe_host(host: str, *, error_type: type[Exception] = ValueError) -> None:
+
+def _allow_insecure_import() -> bool:
+    return os.environ.get("FRIDGETRACK_ALLOW_INSECURE_IMPORT", "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+        "on",
+    )
+
+
+def _numeric_alternate_ipv4(host: str) -> str | None:
+    """Canonicalize numeric-alternate IPv4 literals (0177.0.0.1, 2130706433, 0x7f000001).
+
+    Returns None for ordinary hostnames. Raises ValueError for numeric-looking hosts
+    that cannot be parsed as IPv4 so they cannot slip through to DNS.
+    """
+    stripped = host.strip("[]")
+    if not _NUMERIC_IPV4_RE.fullmatch(stripped) or not any(c.isdigit() for c in stripped):
+        return None
+    try:
+        return socket.inet_ntoa(socket.inet_aton(stripped))
+    except OSError as exc:
+        raise ValueError("invalid numeric IP literal") from exc
+
+
+def _validate_safe_host(
+    host: str,
+    *,
+    error_type: type[Exception] = ValueError,
+    allow_insecure_localhost: bool = False,
+) -> str:
+    """Resolve and validate a host, returning the exact IP that must be connected to (H1).
+
+    Every DNS answer is validated; the returned IP is pinned at connect time so
+    urllib cannot resolve the hostname a second time (DNS rebinding / TOCTOU).
+    """
     lowered = host.lower().strip("[]")
-    if lowered in ("localhost", "metadata.google.internal") or lowered.endswith(".local"):
+    if lowered.endswith("."):  # strip a single trailing dot (FQDN root label)
+        lowered = lowered[:-1]
+    if not lowered:
         raise error_type("hostname not allowed")
+    dev_local = allow_insecure_localhost and lowered in ("localhost", "127.0.0.1", "::1")
+    if not dev_local and (
+        lowered in ("localhost", "metadata.google.internal") or lowered.endswith(".local")
+    ):
+        raise error_type("hostname not allowed")
+    # Reject numeric-alternate IPv4 literals before DNS
+    try:
+        alternate = _numeric_alternate_ipv4(lowered)
+    except ValueError as exc:
+        raise error_type(str(exc)) from exc
+    if alternate is not None:
+        lowered = alternate
     # Literal IP: validate directly without DNS
     try:
         ipaddress.ip_address(lowered)
     except ValueError:
         pass
     else:
-        if not _is_safe_ip(lowered):
+        if not dev_local and not _is_safe_ip(lowered):
             raise error_type("host resolves to non-global address")
-        return
+        return lowered
     try:
-        infos = _resolve_addrinfo(host, None)
-    except socket.gaierror as exc:
+        infos = _resolve_addrinfo(lowered, None)
+    except (socket.gaierror, UnicodeError, ValueError) as exc:
         raise error_type(f"DNS resolution failed: {exc}") from exc
     if not infos:
         raise error_type("host did not resolve")
+    pinned_ip: Optional[str] = None
     for info in infos:
         ip = info[4][0]
-        if not _is_safe_ip(ip):
+        if not dev_local and not _is_safe_ip(ip):
             raise error_type("host resolves to non-global address")
+        if pinned_ip is None:
+            pinned_ip = ip
+    return pinned_ip or ""
+
+
+class _PinState:
+    """Shared mutable pin updated for every redirect hop."""
+
+    def __init__(self, ip: str):
+        self.ip = ip
+
+
+class _PinnedHTTPConnection(http.client.HTTPConnection):
+    """Connect to the validated IP while keeping the original Host header."""
+
+    def __init__(self, host: str, *args, pinned_ip: Optional[str] = None, **kwargs):
+        super().__init__(host, *args, **kwargs)
+        self._pinned_ip = pinned_ip or host
+
+    def connect(self) -> None:
+        original_host = self.host
+        self.host = self._pinned_ip
+        try:
+            super().connect()
+        finally:
+            self.host = original_host
+
+
+class _PinnedHTTPSConnection(http.client.HTTPSConnection):
+    """Connect to the validated IP while preserving SNI and certificate verification."""
+
+    def __init__(self, host: str, *args, pinned_ip: Optional[str] = None, **kwargs):
+        super().__init__(host, *args, **kwargs)
+        self._pinned_ip = pinned_ip or host
+
+    def connect(self) -> None:
+        original_host = self.host
+        self.host = self._pinned_ip
+        try:
+            http.client.HTTPConnection.connect(self)
+        finally:
+            self.host = original_host
+        server_hostname = self._tunnel_host or original_host
+        self.sock = self._context.wrap_socket(self.sock, server_hostname=server_hostname)
+
+
+class _PinnedHTTPHandler(urllib.request.HTTPHandler):
+    def __init__(self, pin_state: _PinState):
+        super().__init__()
+        self._pin_state = pin_state
+
+    def http_open(self, req):
+        pin = self._pin_state.ip
+
+        def connection_factory(host, *args, **kwargs):
+            return _PinnedHTTPConnection(host, *args, pinned_ip=pin, **kwargs)
+
+        return self.do_open(connection_factory, req)
+
+
+class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
+    def __init__(self, pin_state: _PinState):
+        super().__init__()
+        self._pin_state = pin_state
+
+    def https_open(self, req):
+        pin = self._pin_state.ip
+
+        def connection_factory(host, *args, **kwargs):
+            return _PinnedHTTPSConnection(host, *args, pinned_ip=pin, **kwargs)
+
+        return self.do_open(connection_factory, req)
 
 
 class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    max_redirections = 3
+
+    def __init__(self, pin_state: Optional[_PinState] = None):
+        super().__init__()
+        self._pin_state = pin_state if pin_state is not None else _PinState("")
+
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        # Re-validate every hop
-        parsed = urllib.parse.urlparse(newurl)
-        if parsed.scheme not in ("http", "https"):
+        if len(getattr(req, "redirect_dict", {})) >= 3:
+            raise urllib.error.URLError("too many redirects")
+        # Resolve relative Location headers before validating the hop
+        resolved = urllib.parse.urljoin(req.full_url, newurl)
+        parsed = urllib.parse.urlparse(resolved)
+        if parsed.scheme != "https":
             raise urllib.error.URLError("redirect to disallowed scheme")
+        if parsed.username or parsed.password:
+            raise urllib.error.URLError("redirect URL contains credentials")
+        try:
+            port = parsed.port
+        except ValueError as exc:
+            raise urllib.error.URLError("redirect URL has invalid port") from exc
+        if port not in (None, 443):
+            raise urllib.error.URLError("redirect URL has non-default port")
         host = parsed.hostname
         if not host:
             raise urllib.error.URLError("redirect without host")
-        # scheme/credential/private-hostname checks equivalent to models._validate_import_url
-        if parsed.username or parsed.password:
-            raise urllib.error.URLError("redirect URL contains credentials")
-        _validate_safe_host(host, error_type=urllib.error.URLError)
-        if len(req.redirect_dict) >= 3:  # type: ignore[attr-defined]
-            raise urllib.error.URLError("too many redirects")
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
+        # Re-validate and re-pin every hop
+        self._pin_state.ip = _validate_safe_host(host, error_type=urllib.error.URLError)
+        return super().redirect_request(req, fp, code, msg, headers, resolved)
 
 
 def _safe_urlopen(url: str | urllib.request.Request, timeout: float = 10.0):
@@ -1503,8 +1702,27 @@ def _safe_urlopen(url: str | urllib.request.Request, timeout: float = 10.0):
         raise ValueError("missing host")
     if parsed.username or parsed.password:
         raise ValueError("url must not contain credentials")
-    _validate_safe_host(host)
-    opener = _build_opener(_SafeRedirectHandler, urllib.request.ProxyHandler({}))
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise ValueError("url has invalid port") from exc
+    dev_localhost = (
+        _allow_insecure_import()
+        and parsed.scheme == "http"
+        and host.lower().rstrip(".") in ("localhost", "127.0.0.1", "::1")
+    )
+    if parsed.scheme != "https" and not dev_localhost:
+        raise ValueError("only https:// URLs are allowed")
+    if not dev_localhost and port not in (None, 443):
+        raise ValueError("url has non-default port")
+    pinned_ip = _validate_safe_host(host, allow_insecure_localhost=dev_localhost)
+    pin_state = _PinState(pinned_ip)
+    opener = _build_opener(
+        _SafeRedirectHandler(pin_state),
+        _PinnedHTTPHandler(pin_state),
+        _PinnedHTTPSHandler(pin_state),
+        urllib.request.ProxyHandler({}),
+    )
     if isinstance(url, urllib.request.Request):
         return opener.open(req, timeout=timeout)
     req = urllib.request.Request(
@@ -1520,32 +1738,8 @@ def _safe_urlopen(url: str | urllib.request.Request, timeout: float = 10.0):
 
 
 def _fetch_recipe_html_sync(url: str) -> str:
-    MAX_BYTES = 2 * 1024 * 1024
     with _safe_urlopen(url, timeout=10.0) as resp:
-        cl = resp.headers.get("Content-Length")
-        if cl is not None:
-            try:
-                cl_int = int(cl)
-            except (TypeError, ValueError):
-                cl_int = None
-            if cl_int is not None and cl_int > MAX_BYTES:
-                raise ValueError("response too large")
-        raw = resp.read(MAX_BYTES + 1)
-        if len(raw) > MAX_BYTES:
-            raise ValueError("response too large")
-        headers = resp.headers
-    # bound decompression ratio (decoded size vs compressed wire size)
-    decoded = _decode_http_body(
-        raw,
-        getattr(headers, "get", lambda _k, default=None: default)("Content-Encoding"),
-        getattr(headers, "get_content_charset", lambda: None)(),
-    )
-    decoded_len = len(decoded.encode("utf-8", "replace"))
-    if decoded_len > MAX_BYTES or (
-        raw and decoded_len > max(1024, len(raw)) * 20
-    ):
-        raise ValueError("decompression ratio too large")
-    return decoded
+        return _read_and_decode_bounded(resp)
 
 
 async def import_recipe_from_url(url: str) -> dict[str, Any]:
@@ -1558,7 +1752,7 @@ async def import_recipe_from_url(url: str) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 _INSTAGRAM_URL_RE = re.compile(
-    r"(?:https?://)?(?:www\.)?instagram\.com/(reel|reels|p)/([A-Za-z0-9_-]+)",
+    r"(?:https?://)?(?:www\.)?instagram\.com/(reel|reels|p)/([A-Za-z0-9_-]+)/?(?:[?#].*)?",
     re.IGNORECASE,
 )
 _INSTAGRAM_BROWSER_HEADERS = {
@@ -1575,7 +1769,7 @@ _INSTAGRAM_BROWSER_HEADERS = {
 
 
 def _is_instagram_url(url: str) -> bool:
-    return _INSTAGRAM_URL_RE.search(url or "") is not None
+    return _INSTAGRAM_URL_RE.fullmatch((url or "").strip()) is not None
 
 
 def _clean_instagram_caption(raw: str) -> str:
@@ -1666,7 +1860,7 @@ def _extract_meta_content(html_doc: str, *keys: str) -> Optional[str]:
 
 def _embed_instagram_metadata(url: str) -> dict[str, Any]:
     """Strategy 2: public embed/captioned page fallback."""
-    m = _INSTAGRAM_URL_RE.search(url)
+    m = _INSTAGRAM_URL_RE.fullmatch((url or "").strip())
     if m is None:
         return {}
     kind, shortcode = m.group(1).lower(), m.group(2)
@@ -1675,13 +1869,7 @@ def _embed_instagram_metadata(url: str) -> dict[str, Any]:
 
     req = urllib.request.Request(embed_url, headers=_INSTAGRAM_BROWSER_HEADERS)
     with _safe_urlopen(req, timeout=10.0) as resp:
-        raw = resp.read()
-        headers = resp.headers
-    page = _decode_http_body(
-        raw,
-        getattr(headers, "get", lambda _k, default=None: default)("Content-Encoding"),
-        getattr(headers, "get_content_charset", lambda: None)(),
-    )
+        page = _read_and_decode_bounded(resp)
 
     caption: Optional[str] = None
     # 1) Rendered caption block (embed HTML uses escaped markup inside .Caption)

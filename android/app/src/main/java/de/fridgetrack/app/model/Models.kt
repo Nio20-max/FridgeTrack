@@ -175,5 +175,9 @@ data class CategorySpend(
 
 data class AppSettings(
     val serverUrl: String = "http://localhost:8790",
-    val apiToken: String = ""
+    val apiToken: String = "",
+    /** Opt-in for cleartext HTTP to RFC1918 LAN IPs and *.local mDNS hosts. */
+    val allowLanCleartext: Boolean = false,
+    /** True once the user has explicitly saved a server URL (drives first-run onboarding). */
+    val serverConfigured: Boolean = false
 )

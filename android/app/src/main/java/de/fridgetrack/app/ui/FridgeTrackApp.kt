@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.Kitchen
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.ReceiptLong
@@ -24,6 +25,9 @@ import androidx.compose.material.icons.filled.ShoppingCart
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
@@ -36,6 +40,7 @@ import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -51,8 +56,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.foundation.layout.size
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import de.fridgetrack.app.R
 import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavGraph.Companion.findStartDestination
@@ -61,6 +69,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import de.fridgetrack.app.BuildConfig
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import de.fridgetrack.app.data.FridgeApiClient
 import de.fridgetrack.app.data.FridgeRepository
 import de.fridgetrack.app.model.ConnectionMode
@@ -154,6 +163,14 @@ fun FridgeTrackApp(
                             contentDescription = "Server-Einstellungen"
                         )
                     }
+                    if (state.authRequired || state.settings.apiToken.isNotBlank()) {
+                        IconButton(onClick = { repo.logout() }) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.Logout,
+                                contentDescription = "Abmelden"
+                            )
+                        }
+                    }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = MaterialTheme.colorScheme.background
@@ -207,6 +224,36 @@ fun FridgeTrackApp(
         }
     ) { innerPadding ->
         Column(modifier = Modifier.padding(innerPadding).fillMaxSize()) {
+            if (!state.settings.serverConfigured && state.connectionMode == ConnectionMode.OFFLINE) {
+                Card(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                    shape = androidx.compose.foundation.shape.RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = FridgeColors.TealFreshContainer)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.onboarding_server_title),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = FridgeColors.TealFreshOnContainer
+                        )
+                        Text(
+                            text = stringResource(R.string.onboarding_server_body),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = FridgeColors.TealFreshOnContainer
+                        )
+                        Button(
+                            onClick = { showSettingsDialog = true },
+                            colors = ButtonDefaults.buttonColors(containerColor = FridgeColors.TealFresh)
+                        ) {
+                            Text(stringResource(R.string.onboarding_server_action))
+                        }
+                    }
+                }
+            }
             val banner = state.backgroundBanner
             if (!banner.isNullOrBlank()) {
                 androidx.compose.material3.LinearProgressIndicator(
@@ -336,7 +383,9 @@ private fun SettingsDialog(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val apiClient = remember { FridgeApiClient() }
+    val apiClient = remember(currentSettings.allowLanCleartext) {
+        FridgeApiClient(currentSettings.allowLanCleartext)
+    }
 
     var updateStatus by remember { mutableStateOf<String?>(null) }
     var availableRelease by remember { mutableStateOf<FridgeApiClient.AppRelease?>(null) }
@@ -435,7 +484,7 @@ private fun SettingsDialog(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                ServerSettingsFields(currentSettings = currentSettings, onSave = onSave, onDismiss = onDismiss)
+                ServerSettingsFields(currentSettings = currentSettings, onSave = onSave)
 
                 HorizontalDivider(color = FridgeColors.CardBorder)
                 Text(
@@ -498,6 +547,7 @@ private fun SettingsDialog(
                         )
                     }
                 }
+
             }
         },
         confirmButton = {
@@ -509,19 +559,57 @@ private fun SettingsDialog(
 @Composable
 private fun ServerSettingsFields(
     currentSettings: de.fridgetrack.app.model.AppSettings,
-    onSave: (de.fridgetrack.app.model.AppSettings) -> Unit,
-    onDismiss: () -> Unit
+    onSave: (de.fridgetrack.app.model.AppSettings) -> Unit
 ) {
     var serverUrl by remember(currentSettings) { mutableStateOf(currentSettings.serverUrl) }
     var apiToken by remember(currentSettings) { mutableStateOf(currentSettings.apiToken) }
+    var allowLanCleartext by remember(currentSettings) {
+        mutableStateOf(currentSettings.allowLanCleartext)
+    }
+    var testing by remember { mutableStateOf(false) }
+    var testResult by remember { mutableStateOf<String?>(null) }
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val probeClient = remember(allowLanCleartext) { FridgeApiClient(allowLanCleartext) }
+
+    fun saveAndTest() {
+        if (testing) return
+        val url = serverUrl.trim().ifBlank { "http://localhost:8790" }
+        val parsed = runCatching { url.toHttpUrlOrNull() }.getOrNull()
+        if (parsed == null ||
+            (parsed.scheme != "http" && parsed.scheme != "https") ||
+            parsed.host.isBlank()
+        ) {
+            testResult = "❌ " + context.getString(R.string.settings_test_invalid_url)
+            return
+        }
+        val nextSettings = currentSettings.copy(
+            serverUrl = url,
+            apiToken = apiToken.trim(),
+            allowLanCleartext = allowLanCleartext,
+            serverConfigured = true
+        )
+        onSave(nextSettings)
+        testing = true
+        testResult = context.getString(R.string.settings_testing)
+        scope.launch {
+            val result = probeClient.get(url, apiToken.trim(), "/api/health")
+            testing = false
+            testResult = result.fold(
+                onSuccess = { "✓ " + context.getString(R.string.settings_test_success, url) },
+                onFailure = { err -> "❌ " + describeConnectionError(context, err, allowLanCleartext, url) }
+            )
+        }
+    }
 
     Column(verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)) {
         androidx.compose.material3.OutlinedTextField(
             value = serverUrl,
             onValueChange = { serverUrl = it },
             label = { Text("Backend-URL") },
-            placeholder = { Text("http://localhost:8790") },
+            placeholder = { Text(stringResource(R.string.settings_server_url_placeholder)) },
             singleLine = true,
+            enabled = !testing,
             modifier = androidx.compose.ui.Modifier.fillMaxWidth()
         )
         androidx.compose.material3.OutlinedTextField(
@@ -529,25 +617,97 @@ private fun ServerSettingsFields(
             onValueChange = { apiToken = it },
             label = { Text("API-Token (optional)") },
             singleLine = true,
+            enabled = !testing,
             modifier = androidx.compose.ui.Modifier.fillMaxWidth()
         )
         Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = stringResource(R.string.settings_lan_cleartext_toggle),
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.weight(1f)
+            )
+            Switch(
+                checked = allowLanCleartext,
+                onCheckedChange = { allowLanCleartext = it },
+                enabled = !testing
+            )
+        }
+        Text(
+            text = stringResource(R.string.settings_lan_cleartext_warning),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.error
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)
         ) {
             Button(
-                onClick = {
-                    onSave(
-                        de.fridgetrack.app.model.AppSettings(
-                            serverUrl = serverUrl.trim().ifBlank { "http://localhost:8790" },
-                            apiToken = apiToken.trim()
-                        )
-                    )
-                    onDismiss()
-                },
+                onClick = { saveAndTest() },
+                enabled = !testing,
                 colors = ButtonDefaults.buttonColors(containerColor = FridgeColors.TealFresh)
             ) {
-                Text("Speichern & Testen")
+                Text(stringResource(R.string.settings_testing).takeIf { testing } ?: "Speichern & Testen")
+            }
+            if (testing) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(18.dp),
+                    strokeWidth = 2.dp,
+                    color = FridgeColors.TealFresh
+                )
             }
         }
+        val result = testResult
+        if (result != null) {
+            Text(
+                text = result,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (testing || result.startsWith("✓")) {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                } else {
+                    MaterialTheme.colorScheme.error
+                }
+            )
+        }
+    }
+}
+
+private fun describeConnectionError(
+    context: android.content.Context,
+    error: Throwable,
+    allowLanCleartext: Boolean,
+    url: String
+): String {
+    val message = error.message.orEmpty()
+    return when {
+        message.startsWith("HTTP 401") -> context.getString(R.string.settings_test_unauthorized)
+        message.contains("Klartext", ignoreCase = true) ||
+            message.contains("HTTPS", ignoreCase = true) ||
+            message.contains("unsicher", ignoreCase = true) -> {
+            if (allowLanCleartext) {
+                context.getString(R.string.settings_test_cleartext_blocked) + " " + message
+            } else {
+                context.getString(R.string.settings_test_cleartext_blocked)
+            }
+        }
+        error is java.net.SocketTimeoutException ||
+            message.contains("timeout", ignoreCase = true) ||
+            message.contains("TIMEOUT", ignoreCase = true) ||
+            error is java.io.InterruptedIOException -> {
+            context.getString(R.string.settings_test_timeout)
+        }
+        message.startsWith("HTTP ") -> {
+            val code = message.removePrefix("HTTP ").substringBefore(':').toIntOrNull()
+            if (code != null) {
+                context.getString(R.string.settings_test_http_error, code, message.substringAfter(':', "").trim().take(160))
+            } else {
+                context.getString(R.string.settings_test_network_error, message)
+            }
+        }
+        message.contains("Ungültige", ignoreCase = true) -> context.getString(R.string.settings_test_invalid_url)
+        else -> context.getString(R.string.settings_test_network_error, message)
     }
 }

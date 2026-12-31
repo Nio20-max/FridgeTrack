@@ -1,0 +1,36 @@
+Categories:
+  - Food & Drink
+  - House & Home
+License: MIT
+AuthorName: Nio
+AuthorEmail: TODO
+WebSite: https://github.com/Nio20-max/FridgeTrack
+AuthorWebSite: https://github.com/Nio20-max
+SourceCode: https://github.com/Nio20-max/FridgeTrack
+IssueTracker: https://github.com/Nio20-max/FridgeTrack/issues
+Changelog: https://github.com/Nio20-max/FridgeTrack/releases
+RepoType: git
+Repo: https://github.com/Nio20-max/FridgeTrack
+Binaries:
+  - https://github.com/Nio20-max/FridgeTrack/releases/download/v2.5.0-6/FridgeTrack.apk
+AllowedAPKSigningKeys:
+  # SHA-256 fingerprint of the release signing cert (lowercase hex, 64 chars):
+  #   keytool -list -v -keystore /etc/nixos/secrets/fridgetrack-release.keystore -alias fridgetrack
+  - "06b6ce388704de349c7c2204c3bec7590b66a86050e40c4c705378392452de31"
+# AntiFeatures omitted: Google ML Kit was replaced by Apache-2.0 ZXing core
+# 3.5.3 + tess-two 9.1.0 with bundled tessdata_fast deu/eng (Apache-2.0).
+# No Play Services / NonFreeDep / NonFreeAssets. The self-hosted local backend
+# is the core; recipe import and Open Food Facts lookups are user-triggered or
+# optional, so NonFreeNet is not required (see docs/FDROID.md).
+Builds:
+  - versionName: 2.5.0
+    versionCode: 6
+    commit: TODO_COMMIT_SHA_OF_TAG_v2.5.0-6
+    subdir: app
+    gradle:
+      - yes
+    output: build/outputs/apk/release/app-release-unsigned.apk
+AutoUpdateMode: Version
+UpdateCheckMode: Tags
+CurrentVersion: 2.5.0
+CurrentVersionCode: 6

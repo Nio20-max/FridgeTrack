@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import sqlite3
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -35,14 +36,27 @@ def resolve_db_path(db_path: str | None = None) -> str:
     return get_db_path()
 
 
+USER_ID_RE = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
+
+
 def user_db_path(data_dir: str | Path, user_id: str) -> str:
     """Path of a single user's completely isolated application database.
 
     Trade-off: per-user files give full isolation with zero changes to the ~40
     existing SQL handlers, at the cost of one SQLite file per account (no
     cross-account queries, and backups must cover the users/ tree).
+
+    Defense in depth: user_id must be a strict token and the resolved path must
+    stay under <data_dir>/users, so a corrupted/attacker-controlled session row
+    can never traverse outside the users directory.
     """
-    return str(Path(data_dir) / "users" / user_id / "fridgetrack.db")
+    if not isinstance(user_id, str) or not USER_ID_RE.fullmatch(user_id):
+        raise ValueError("Invalid user_id for user database path")
+    users_root = (Path(data_dir).resolve() / "users")
+    path = (users_root / user_id / "fridgetrack.db").resolve()
+    if path.parent.parent != users_root:
+        raise ValueError("User database path escapes data_dir/users")
+    return str(path)
 
 
 ACCOUNTS_SCHEMA_SQL = """

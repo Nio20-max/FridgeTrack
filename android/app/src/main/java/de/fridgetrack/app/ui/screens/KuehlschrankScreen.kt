@@ -57,6 +57,7 @@ import androidx.compose.ui.unit.dp
 import de.fridgetrack.app.model.ExpiryStatus
 import de.fridgetrack.app.model.InventoryItem
 import de.fridgetrack.app.model.StorageLocation
+import de.fridgetrack.app.ui.components.ConfirmDialog
 import de.fridgetrack.app.ui.components.EditorialCard
 import de.fridgetrack.app.ui.components.ExpiryBadge
 import de.fridgetrack.app.ui.theme.FridgeColors
@@ -89,6 +90,15 @@ fun KuehlschrankScreen(
     var searchQuery by remember { mutableStateOf("") }
     var showAddDialog by remember { mutableStateOf(false) }
     var editTarget by remember { mutableStateOf<InventoryItem?>(null) }
+    var pendingZeroDelete by remember { mutableStateOf<InventoryItem?>(null) }
+
+    fun handleDecrement(item: InventoryItem) {
+        if (item.quantity <= 1) {
+            pendingZeroDelete = item
+        } else {
+            onAdjustQuantity(item.id, -1)
+        }
+    }
 
     val filtered = remember(inventory, selectedLocation, favoritesOnly, searchQuery) {
         inventory.filter { item ->
@@ -245,7 +255,7 @@ fun KuehlschrankScreen(
                         val single = group.items.first()
                         InventoryItemCard(
                             item = single,
-                            onDecrement = { onAdjustQuantity(single.id, -1) },
+                            onDecrement = { handleDecrement(single) },
                             onIncrement = { onAdjustQuantity(single.id, 1) },
                             onEdit = { editTarget = single },
                             onToggleFavorite = { onToggleFavorite(single.id) }
@@ -254,6 +264,7 @@ fun KuehlschrankScreen(
                         GroupedInventoryCard(
                             group = group,
                             onAdjustQuantity = onAdjustQuantity,
+                            onRequestDecrement = { handleDecrement(it) },
                             onEdit = { editTarget = it },
                             onToggleFavorite = { onToggleFavorite(it.id) }
                         )
@@ -293,6 +304,19 @@ fun KuehlschrankScreen(
                 onUpdateItem(target.id, newName, expiryDate, fav, minQty)
                 editTarget = null
             }
+        )
+    }
+
+    val deleteTarget = pendingZeroDelete
+    if (deleteTarget != null) {
+        ConfirmDialog(
+            title = "Artikel löschen?",
+            message = "„${deleteTarget.name}“ (${deleteTarget.quantity} ${deleteTarget.unit}) wird aus dem Kühlschrank entfernt.",
+            onConfirm = {
+                onAdjustQuantity(deleteTarget.id, -1)
+                pendingZeroDelete = null
+            },
+            onDismiss = { pendingZeroDelete = null }
         )
     }
 }
@@ -371,7 +395,11 @@ private fun InventoryItemCard(
                     Icon(Icons.Default.Edit, contentDescription = "Artikel bearbeiten", tint = FridgeColors.InkMuted)
                 }
                 IconButton(onClick = onDecrement) {
-                    Icon(Icons.Default.Remove, contentDescription = "Menge verringern", tint = FridgeColors.MagentaExpired)
+                    Icon(
+                        Icons.Default.Remove,
+                        contentDescription = if (item.quantity <= 1) "Artikel löschen" else "Menge verringern",
+                        tint = FridgeColors.MagentaExpired
+                    )
                 }
                 Text(
                     text = "${item.quantity} ${item.unit}",
@@ -391,6 +419,7 @@ private fun InventoryItemCard(
 private fun GroupedInventoryCard(
     group: ItemGroup,
     onAdjustQuantity: (String, Int) -> Unit,
+    onRequestDecrement: (InventoryItem) -> Unit,
     onEdit: (InventoryItem) -> Unit,
     onToggleFavorite: (InventoryItem) -> Unit
 ) {
@@ -483,7 +512,7 @@ private fun GroupedInventoryCard(
                 group.items.forEach { batch ->
                     BatchRow(
                         item = batch,
-                        onDecrement = { onAdjustQuantity(batch.id, -1) },
+                        onDecrement = { onRequestDecrement(batch) },
                         onIncrement = { onAdjustQuantity(batch.id, 1) },
                         onEdit = { onEdit(batch) },
                         onToggleFavorite = { onToggleFavorite(batch) }
@@ -543,7 +572,11 @@ private fun BatchRow(
                 Icon(Icons.Default.Edit, contentDescription = "Artikel bearbeiten", tint = FridgeColors.InkMuted)
             }
             IconButton(onClick = onDecrement) {
-                Icon(Icons.Default.Remove, contentDescription = "Menge verringern", tint = FridgeColors.MagentaExpired)
+                Icon(
+                    Icons.Default.Remove,
+                    contentDescription = if (item.quantity <= 1) "Artikel löschen" else "Menge verringern",
+                    tint = FridgeColors.MagentaExpired
+                )
             }
             IconButton(onClick = onIncrement) {
                 Icon(Icons.Default.Add, contentDescription = "Menge erhöhen", tint = FridgeColors.TealFresh)

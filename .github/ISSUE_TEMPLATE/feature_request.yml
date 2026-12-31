@@ -1,0 +1,64 @@
+name: Feature vorschlagen / Feature request
+description: Idee oder Verbesserung für FridgeTrack vorschlagen / Suggest an improvement
+title: "[Feature] "
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Deutsch oder Englisch / German or English is fine.
+        Bitte keine persönlichen Daten oder Geheimnisse einfügen / No personal data or secrets.
+
+  - type: dropdown
+    id: component
+    attributes:
+      label: Betroffene Komponente / Component
+      options:
+        - Backend / API
+        - Web-PWA (web/)
+        - Android-App
+        - Dokumentation / Docs
+        - Sonstiges / Other
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Welches Problem löst das? / What problem does this solve?
+      description: Beschreibe den Anwendungsfall / Describe the use case.
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Vorgeschlagene Lösung / Proposed solution
+      description: UI, API oder Verhalten, wie du es dir vorstellst / Expected UI, API or behaviour
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternativen & Abwägungen / Alternatives considered
+    validations:
+      required: false
+
+  - type: textarea
+    id: context
+    attributes:
+      label: Zusätzlicher Kontext / Additional context
+      description: Screenshots, Beispiele, verwandte Issues
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: self_hosting
+    attributes:
+      label: Kompatibilität / Compatibility
+      options:
+        - label: "Funktioniert weiterhin im Self-Hosting-Modus ohne Login (FRIDGETRACK_AUTH_MODE=off)"
+          required: false
+        - label: "Berücksichtigt den optionalen gehosteten Konten-Modus (accounts)"
+          required: false

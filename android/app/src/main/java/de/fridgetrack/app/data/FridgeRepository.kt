@@ -72,11 +72,16 @@ class FridgeRepository(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private val prefs: SharedPreferences? = context?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val tokenCipher: TokenCipher? = prefs?.let { TokenCipher(it) }
 
     private val _uiState = MutableStateFlow(
         FridgeUiState(settings = loadSettings())
     )
     val uiState: StateFlow<FridgeUiState> = _uiState.asStateFlow()
+
+    init {
+        apiClient.setAllowLanCleartext(_uiState.value.settings.allowLanCleartext)
+    }
 
     private var importJobPolling = false
 
@@ -89,17 +94,29 @@ class FridgeRepository(
 
     private fun loadSettings(): AppSettings {
         val p = prefs ?: return AppSettings()
+        val defaults = AppSettings()
         return AppSettings(
-            serverUrl = p.getString(KEY_SERVER_URL, AppSettings().serverUrl) ?: AppSettings().serverUrl,
-            apiToken = p.getString(KEY_API_TOKEN, "") ?: ""
+            serverUrl = p.getString(KEY_SERVER_URL, defaults.serverUrl) ?: defaults.serverUrl,
+            apiToken = tokenCipher?.loadToken().orEmpty(),
+            allowLanCleartext = p.getBoolean(KEY_ALLOW_LAN_CLEARTEXT, defaults.allowLanCleartext),
+            serverConfigured = p.getBoolean(KEY_SERVER_CONFIGURED, false)
         )
     }
 
     private fun saveSettings(settings: AppSettings) {
-        prefs?.edit()
-            ?.putString(KEY_SERVER_URL, settings.serverUrl)
-            ?.putString(KEY_API_TOKEN, settings.apiToken)
-            ?.apply()
+        val p = prefs ?: return
+        p.edit()
+            .putString(KEY_SERVER_URL, settings.serverUrl)
+            .putBoolean(KEY_ALLOW_LAN_CLEARTEXT, settings.allowLanCleartext)
+            .putBoolean(KEY_SERVER_CONFIGURED, settings.serverConfigured)
+            .apply()
+        if (settings.apiToken.isBlank()) {
+            tokenCipher?.clearToken()
+            // Ensure no legacy plaintext token survives.
+            p.edit().remove(KEY_API_TOKEN).apply()
+        } else {
+            tokenCipher?.saveToken(settings.apiToken)
+        }
     }
 
     private fun currentBase(): Pair<String, String> {
@@ -188,8 +205,37 @@ class FridgeRepository(
         updateSettings(_uiState.value.settings.copy(apiToken = trimmed))
     }
 
+    /**
+     * Revokes the current session on the backend (when authenticated) and clears
+     * the locally stored token. Local credentials are removed even if the
+     * server is unreachable, so a lost device never keeps a usable token.
+     */
+    fun logout(onComplete: (Result<Unit>) -> Unit = {}) {
+        val (base, token) = currentBase()
+        val shouldRevoke = _uiState.value.authRequired && token.isNotBlank()
+        scope.launch {
+            val result = if (shouldRevoke) {
+                apiClient.post(base, token, "/api/auth/logout", org.json.JSONObject()).map { }
+            } else {
+                Result.success(Unit)
+            }
+            val cleared = _uiState.value.settings.copy(apiToken = "")
+            saveSettings(cleared)
+            _uiState.update {
+                it.copy(
+                    settings = cleared,
+                    sessionExpired = true,
+                    connectionMode = ConnectionMode.OFFLINE,
+                    statusMessage = null
+                )
+            }
+            onComplete(result)
+        }
+    }
+
     fun updateSettings(newSettings: AppSettings) {
         saveSettings(newSettings)
+        apiClient.setAllowLanCleartext(newSettings.allowLanCleartext)
         _uiState.update { it.copy(settings = newSettings, sessionExpired = false) }
         refreshConnection()
     }
@@ -1111,5 +1157,7 @@ class FridgeRepository(
         const val PREFS_NAME = "fridgetrack_prefs"
         const val KEY_SERVER_URL = "server_url"
         const val KEY_API_TOKEN = "api_token"
+        const val KEY_ALLOW_LAN_CLEARTEXT = "allow_lan_cleartext"
+        const val KEY_SERVER_CONFIGURED = "server_configured"
     }
 }

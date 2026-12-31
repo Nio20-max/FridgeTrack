@@ -279,9 +279,10 @@ fun ServerSettingsDialog(
             Button(
                 onClick = {
                     onSave(
-                        AppSettings(
+                        currentSettings.copy(
                             serverUrl = serverUrl.trim().ifBlank { "http://localhost:8790" },
-                            apiToken = apiToken.trim()
+                            apiToken = apiToken.trim(),
+                            serverConfigured = true
                         )
                     )
                     onDismiss()
