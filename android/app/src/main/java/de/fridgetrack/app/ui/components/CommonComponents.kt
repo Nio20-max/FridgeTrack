@@ -24,24 +24,21 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import de.fridgetrack.app.model.AppSettings
-import de.fridgetrack.app.model.ConnectionMode
 import de.fridgetrack.app.model.ExpiryStatus
 import de.fridgetrack.app.ui.theme.FridgeColors
 
@@ -49,9 +46,17 @@ import de.fridgetrack.app.ui.theme.FridgeColors
 fun EditorialCard(
     modifier: Modifier = Modifier,
     onClick: (() -> Unit)? = null,
+    contentDescription: String? = null,
     content: @Composable () -> Unit
 ) {
-    val clickable = if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier
+    val clickable = if (onClick != null) {
+        Modifier
+            .semantics(mergeDescendants = true) {
+                role = Role.Button
+                if (contentDescription != null) this.contentDescription = contentDescription
+            }
+            .clickable(onClick = onClick)
+    } else Modifier
     Card(
         modifier = modifier
             .fillMaxWidth()
@@ -119,7 +124,7 @@ fun EmptyStateCard(
             ) {
                 Icon(
                     imageVector = icon,
-                    contentDescription = null,
+                    contentDescription = title,
                     tint = FridgeColors.TealFresh,
                     modifier = Modifier
                         .padding(14.dp)
@@ -216,81 +221,6 @@ fun ConfirmDialog(
                 onClick = onConfirm,
                 colors = ButtonDefaults.buttonColors(containerColor = FridgeColors.MagentaExpired)
             ) { Text(confirmLabel) }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Abbrechen") }
-        }
-    )
-}
-
-@Composable
-fun ServerSettingsDialog(
-    currentSettings: AppSettings,
-    connectionMode: ConnectionMode,
-    onDismiss: () -> Unit,
-    onSave: (AppSettings) -> Unit
-) {
-    var serverUrl by remember(currentSettings) { mutableStateOf(currentSettings.serverUrl) }
-    var apiToken by remember(currentSettings) { mutableStateOf(currentSettings.apiToken) }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = {
-            Text(
-                text = "Server-Einstellungen",
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold
-            )
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(
-                    text = when (connectionMode) {
-                        ConnectionMode.LIVE -> "Status: Mit Backend verbunden"
-                        ConnectionMode.CHECKING -> "Status: Verbindung wird geprüft…"
-                        ConnectionMode.OFFLINE -> "Status: Offline (Server nicht erreichbar)"
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                OutlinedTextField(
-                    value = serverUrl,
-                    onValueChange = { serverUrl = it },
-                    label = { Text("Backend-URL") },
-                    placeholder = { Text("http://localhost:8790") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = apiToken,
-                    onValueChange = { apiToken = it },
-                    label = { Text("API-Token (optional)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Text(
-                    text = "Ohne Serververbindung zeigt die App nur lokal erfasste Daten – ohne Beispieldaten.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = {
-                    onSave(
-                        currentSettings.copy(
-                            serverUrl = serverUrl.trim().ifBlank { "http://localhost:8790" },
-                            apiToken = apiToken.trim(),
-                            serverConfigured = true
-                        )
-                    )
-                    onDismiss()
-                },
-                colors = ButtonDefaults.buttonColors(containerColor = FridgeColors.TealFresh)
-            ) {
-                Text("Speichern & Testen")
-            }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("Abbrechen") }

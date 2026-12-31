@@ -67,6 +67,7 @@ const state = {
   receipts: [],
   expensesSummary: null,
   expensesLoading: true,
+  expensesError: null,
 
   confirmAction: null,
   theme: document.documentElement.dataset.theme || 'system',
@@ -208,6 +209,25 @@ function showToast(message, variant = 'info') {
   setTimeout(() => el.remove(), 3800);
 }
 
+/* Persistent, dismissible inline alerts (toasts vanish after 3.8s and are easy to miss). */
+function showInlineAlert(box, message, variant = 'danger') {
+  if (!box) return;
+  const text = $('.inline-alert-text', box);
+  if (text) text.textContent = message;
+  else box.textContent = message;
+  box.classList.toggle('danger', variant === 'danger');
+  box.hidden = false;
+}
+
+function clearInlineAlert(box) {
+  if (!box) return;
+  const text = $('.inline-alert-text', box);
+  if (text) text.textContent = '';
+  else box.textContent = '';
+  box.classList.remove('danger');
+  box.hidden = true;
+}
+
 function setConnectionStatus(online, errorText = '') {
   const banner = $('#api-banner');
   const bannerText = $('#api-banner-text');
@@ -308,6 +328,7 @@ function switchTab(tab) {
     const active = btn.dataset.tab === tab;
     btn.classList.toggle('active', active);
     btn.setAttribute('aria-selected', String(active));
+    btn.tabIndex = active ? 0 : -1;
   });
   $$('.view').forEach((section) => {
     const isMatch = section.id === `view-${tab}`;
@@ -1089,8 +1110,8 @@ window.openNewRecipeModal = function openNewRecipeModal(prefill = null) {
   $('#recipe-prep').value = prefill?.prep_minutes ?? 15;
   $('#recipe-cook').value = prefill?.cook_minutes ?? 20;
   $('#recipe-servings').value = prefill?.servings ?? 2;
-  $('#recipe-image-url').value = prefill?.image_url || '';
-  $('#recipe-source-url').value = prefill?.source_url || '';
+  $('#recipe-image-url').value = safeRecipeUrl(prefill?.image_url);
+  $('#recipe-source-url').value = safeRecipeUrl(prefill?.source_url);
   $('#recipe-instructions').value = prefill?.instructions || '';
 
   const ingEditor = $('#recipe-ingredients-editor');
@@ -1160,19 +1181,19 @@ function setImportControlsDisabled(disabled) {
 }
 
 function showImportError(message) {
-  const errBox = $('#import-error');
-  if (!errBox) return;
-  errBox.textContent = message;
-  errBox.classList.add('danger');
-  errBox.hidden = false;
+  showInlineAlert($('#import-error'), message, 'danger');
 }
 
 function clearImportError() {
-  const errBox = $('#import-error');
-  if (!errBox) return;
-  errBox.textContent = '';
-  errBox.classList.remove('danger');
-  errBox.hidden = true;
+  clearInlineAlert($('#import-error'));
+}
+
+function showReceiptError(message) {
+  showInlineAlert($('#receipt-error'), message, 'danger');
+}
+
+function clearReceiptError() {
+  clearInlineAlert($('#receipt-error'));
 }
 
 function showImportJobStatus(message, variant = 'info') {
@@ -1497,8 +1518,13 @@ function renderShopping() {
   const container = $('#shopping-list-container');
   if (!container) return;
   const openCount = state.shopping.filter((i) => !i.checked).length;
+  const checkedCount = state.shopping.length - openCount;
   const badge = $('#nav-badge-shopping');
   if (badge) { badge.hidden = openCount === 0; badge.textContent = String(openCount); }
+  const checkoutBtn = $('#btn-open-checkout');
+  if (checkoutBtn) checkoutBtn.disabled = checkedCount === 0;
+  const checkoutCount = $('#checkout-checked-count');
+  if (checkoutCount) checkoutCount.textContent = `${checkedCount} abgestrichen`;
   if (state.shoppingLoading) { container.innerHTML = '<div class="skeleton-card"></div>'; return; }
   if (state.shopping.length === 0) {
     container.innerHTML = `
@@ -1597,12 +1623,15 @@ async function adjustShoppingQuantity(id, delta) {
   }
 }
 
-async function deleteShoppingItem(id) {
-  try {
-    await apiFetch(`/shopping/${encodeURIComponent(id)}`, { method: 'DELETE' });
-    state.shopping = state.shopping.filter((i) => String(i.id) !== String(id));
-    renderShopping();
-  } catch (err) { showToast(`Löschen fehlgeschlagen: ${err.message}`, 'danger'); }
+function deleteShoppingItem(id) {
+  const item = state.shopping.find((i) => String(i.id) === String(id));
+  askConfirm('Artikel entfernen?', `„${item?.name || 'Artikel'}“ wird von der Einkaufsliste entfernt.`, async () => {
+    try {
+      await apiFetch(`/shopping/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      state.shopping = state.shopping.filter((i) => String(i.id) !== String(id));
+      renderShopping();
+    } catch (err) { showToast(`Löschen fehlgeschlagen: ${err.message}`, 'danger'); }
+  });
 }
 
 async function handleShoppingCheckout(event) {
@@ -1623,15 +1652,18 @@ async function handleShoppingCheckout(event) {
 
 async function loadExpenses() {
   state.expensesLoading = true;
+  state.expensesError = null;
   renderExpenses();
   try {
     const [receiptsRes, summaryRes] = await Promise.all([
-      apiFetch('/receipts').catch(() => []),
-      apiFetch('/stats/spending?months=6').catch(() => null),
+      apiFetch('/receipts'),
+      apiFetch('/stats/spending?months=6'),
     ]);
     state.receipts = normalizeList(receiptsRes, 'receipts');
     state.expensesSummary = summaryRes;
+    clearInlineAlert($('#expenses-error'));
   } catch (err) {
+    state.expensesError = err.message || 'Unbekannter Fehler';
     setConnectionStatus(false, `Ausgaben konnten nicht geladen werden (${err.message}).`);
   } finally {
     state.expensesLoading = false;
@@ -1672,6 +1704,22 @@ function computeExpensesFallback() {
 }
 
 function renderExpenses() {
+  const errBox = $('#expenses-error');
+  if (state.expensesError) {
+    showInlineAlert(errBox, `Ausgaben konnten nicht geladen werden: ${state.expensesError}. Die angezeigten Werte sind nicht aktuell.`, 'danger');
+  } else {
+    clearInlineAlert(errBox);
+  }
+  if (state.expensesError) {
+    ['#kpi-exp-current', '#kpi-exp-previous', '#kpi-exp-avg', '#kpi-exp-count'].forEach((sel) => {
+      const el = $(sel); if (el) el.textContent = '—';
+    });
+    const chartCats = $('#chart-categories'), chartMonths = $('#chart-months');
+    if (chartCats) chartCats.innerHTML = '<div class="empty-state compact"><p>Ausgaben konnten nicht geladen werden.</p></div>';
+    if (chartMonths) chartMonths.innerHTML = '<div class="empty-state compact"><p>Ausgaben konnten nicht geladen werden.</p></div>';
+    renderReceiptsList();
+    return;
+  }
   const s = state.expensesSummary || computeExpensesFallback();
   const curVal = s.current_month_cents !== undefined ? Number(s.current_month_cents || 0) / 100 : Number(s.current_month ?? s.currentMonth ?? 0);
   const prevVal = s.previous_month_cents !== undefined ? Number(s.previous_month_cents || 0) / 100 : Number(s.last_month ?? s.lastMonth ?? 0);
@@ -1715,10 +1763,11 @@ function renderReceiptsList() {
   const list = $('#receipts-list');
   if (!list) return;
   if (state.expensesLoading) { list.innerHTML = '<div class="skeleton-card"></div>'; return; }
+  if (state.expensesError) { list.innerHTML = '<div class="empty-state compact"><p>Kassenbons konnten nicht geladen werden.</p><button type="button" class="btn btn-secondary" data-action="retry-expenses">Erneut versuchen</button></div>'; return; }
   if (state.receipts.length === 0) {
     list.innerHTML = `<div class="empty-state compact">
       <p>Noch keine Kassenbons gespeichert. Füge einen Bon ein, um Ausgaben und Kategorien zu verfolgen.</p>
-      <button type="button" class="btn btn-secondary" data-action="open-receipt-modal">Bon scannen / einfügen</button>
+      <button type="button" class="btn btn-secondary" data-action="open-receipt-modal">Bon-Text einfügen</button>
     </div>`;
     return;
   }
@@ -1739,6 +1788,7 @@ function renderReceiptsList() {
 
 function openReceiptModal() {
   $('#form-receipt').reset();
+  clearReceiptError();
   $('#receipt-parsed-section').hidden = true;
   $('#receipt-lines-editor').innerHTML = '';
   $('#btn-save-receipt').disabled = true;
@@ -1763,8 +1813,14 @@ function addReceiptLineRow(line = {}) {
 }
 
 async function handleParseReceipt() {
+  clearReceiptError();
   const text = $('#receipt-raw-text').value.trim();
-  if (!text) { showToast('Bitte zuerst Bon-Text eingeben oder Datei wählen.', 'warn'); return; }
+  if (!text) {
+    const msg = 'Bitte zuerst Bon-Text eingeben oder Datei wählen.';
+    showToast(msg, 'warn');
+    showReceiptError(msg);
+    return;
+  }
   try {
     const parsed = await apiFetch('/receipts/parse', { method: 'POST', body: JSON.stringify({ raw_text: text }) });
     $('#receipt-store').value = parsed?.store || '';
@@ -1778,7 +1834,11 @@ async function handleParseReceipt() {
     else addReceiptLineRow();
     $('#receipt-parsed-section').hidden = false;
     $('#btn-save-receipt').disabled = false;
-  } catch (err) { showToast(`Analyse fehlgeschlagen: ${err.message}`, 'danger'); }
+  } catch (err) {
+    const msg = `Analyse fehlgeschlagen: ${err.message}`;
+    showToast(msg, 'danger');
+    showReceiptError(msg);
+  }
 }
 
 async function handleSaveReceipt(event) {
@@ -1810,12 +1870,14 @@ async function handleSaveReceipt(event) {
   } catch (err) { showToast(`Speichern fehlgeschlagen: ${err.message}`, 'danger'); }
 }
 
-async function handleDeleteReceipt(id) {
-  try {
-    await apiFetch(`/receipts/${encodeURIComponent(id)}`, { method: 'DELETE' });
-    showToast('Bon gelöscht.');
-    await loadExpenses();
-  } catch (err) { showToast(`Löschen fehlgeschlagen: ${err.message}`, 'danger'); }
+function handleDeleteReceipt(id) {
+  askConfirm('Bon löschen?', 'Dieser Kassenbon und seine Ausgaben werden dauerhaft entfernt.', async () => {
+    try {
+      await apiFetch(`/receipts/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      showToast('Bon gelöscht.');
+      await loadExpenses();
+    } catch (err) { showToast(`Löschen fehlgeschlagen: ${err.message}`, 'danger'); }
+  });
 }
 
 /* ==================== Tab 6: Scannen ==================== */
@@ -1832,8 +1894,8 @@ function setScanMode(mode) {
   state.scanMode = mode === 'out' ? 'out' : 'in';
   const isIn = state.scanMode === 'in';
   const btnIn = $('#btn-mode-in'), btnOut = $('#btn-mode-out');
-  btnIn.classList.toggle('active', isIn); btnIn.setAttribute('aria-checked', String(isIn));
-  btnOut.classList.toggle('active', !isIn); btnOut.setAttribute('aria-checked', String(!isIn));
+  btnIn.classList.toggle('active', isIn); btnIn.setAttribute('aria-checked', String(isIn)); btnIn.tabIndex = isIn ? 0 : -1;
+  btnOut.classList.toggle('active', !isIn); btnOut.setAttribute('aria-checked', String(!isIn)); btnOut.tabIndex = isIn ? -1 : 0;
   $('#scan-expiry-row').hidden = !isIn;
   focusScannerInput();
 }
@@ -1847,7 +1909,7 @@ function renderScanHistory() {
   const list = $('#scan-history-list');
   if (!list) return;
   if (state.scanHistory.length === 0) {
-    list.innerHTML = '<div class="empty-state compact"><p>Noch keine Scans in dieser Sitzung.</p></div>';
+    list.innerHTML = '<div class="empty-state compact"><p>Noch keine Scans auf diesem Gerät.</p></div>';
     return;
   }
   list.innerHTML = state.scanHistory.map((entry) => {
@@ -1891,6 +1953,11 @@ async function toggleCameraScanner() {
   if (state.cameraRunning) { await stopCameraScanner(); return; }
   const errBox = $('#camera-error');
   errBox.hidden = true;
+  if (!window.isSecureContext) {
+    errBox.textContent = 'Kamera-Scan benötigt HTTPS (oder localhost). Für LAN bitte HTTPS-Reverse-Proxy einrichten.';
+    errBox.hidden = false;
+    return;
+  }
   if (typeof window.Html5Qrcode === 'undefined') {
     errBox.textContent = 'Kamera-Bibliothek (html5-qrcode) konnte nicht geladen werden. Bitte USB/Bluetooth-Scanner oder manuelle Eingabe nutzen.';
     errBox.hidden = false;
@@ -1950,6 +2017,15 @@ function renderActionQRCodes() {
 function bindEvents() {
   // Delegated handlers replace inline onclick/onerror so CSP script-src 'self' needs no unsafe-inline.
   document.addEventListener('click', (e) => {
+    const dismiss = e.target.closest('[data-dismiss-alert]');
+    if (dismiss) {
+      const alert = dismiss.closest('.inline-alert');
+      if (alert) {
+        clearInlineAlert(alert);
+        if (alert.id === 'expenses-error') state.expensesError = null;
+      }
+      return;
+    }
     const btn = e.target.closest('[data-action]');
     if (!btn) return;
     switch (btn.dataset.action) {
@@ -1960,6 +2036,7 @@ function bindEvents() {
       case 'new-recipe': window.openNewRecipeModal(); break;
       case 'import-recipe': window.openImportRecipeModal(); break;
       case 'open-receipt-modal': openReceiptModal(); break;
+      case 'retry-expenses': loadExpenses(); break;
       default: break;
     }
   });
@@ -1973,6 +2050,37 @@ function bindEvents() {
   }, true);
 
   $$('[data-tab]').forEach((btn) => btn.addEventListener('click', () => switchTab(btn.dataset.tab)));
+  // Roving tabindex + arrow/Home/End navigation for both tablists (desktop + mobile).
+  $$('[role="tablist"]').forEach((list) => {
+    list.addEventListener('keydown', (e) => {
+      const keys = ['ArrowRight', 'ArrowLeft', 'ArrowDown', 'ArrowUp', 'Home', 'End'];
+      if (!keys.includes(e.key)) return;
+      const tabs = $$('[role="tab"]', list);
+      const idx = tabs.indexOf(document.activeElement);
+      if (idx === -1) return;
+      e.preventDefault();
+      let next = idx;
+      if (e.key === 'Home') next = 0;
+      else if (e.key === 'End') next = tabs.length - 1;
+      else if (e.key === 'ArrowRight' || e.key === 'ArrowDown') next = (idx + 1) % tabs.length;
+      else next = (idx - 1 + tabs.length) % tabs.length;
+      tabs[next].focus();
+      switchTab(tabs[next].dataset.tab);
+    });
+  });
+  // Arrow-key navigation for the scan mode radiogroup.
+  $('.mode-switch[role="radiogroup"]')?.addEventListener('keydown', (e) => {
+    const keys = ['ArrowRight', 'ArrowDown', 'ArrowLeft', 'ArrowUp'];
+    if (!keys.includes(e.key)) return;
+    const radios = $$('[role="radio"]', e.currentTarget);
+    const idx = radios.indexOf(document.activeElement);
+    if (idx === -1) return;
+    e.preventDefault();
+    const forward = e.key === 'ArrowRight' || e.key === 'ArrowDown';
+    const next = (idx + (forward ? 1 : -1) + radios.length) % radios.length;
+    setScanMode(radios[next].id === 'btn-mode-out' ? 'out' : 'in');
+    radios[next].focus();
+  });
   $$('[data-close]').forEach((btn) => btn.addEventListener('click', () => closeModal(btn.dataset.close)));
   $('#btn-refresh-all')?.addEventListener('click', refreshAll);
   $('#btn-retry-api')?.addEventListener('click', refreshAll);
@@ -1996,12 +2104,20 @@ function bindEvents() {
   }));
   $$('#inventory-kpis .kpi-card').forEach((card) => card.addEventListener('click', () => {
     state.inventoryExpiryFilter = card.dataset.expiryFilter;
-    $$('#inventory-kpis .kpi-card').forEach((c) => c.classList.toggle('active-filter', c === card));
+    $$('#inventory-kpis .kpi-card').forEach((c) => {
+      const active = c === card;
+      c.classList.toggle('active-filter', active);
+      c.setAttribute('aria-pressed', String(active));
+    });
     renderInventory();
   }));
   $$('[data-location]').forEach((chip) => chip.addEventListener('click', () => {
     state.inventoryLocation = chip.dataset.location;
-    $$('[data-location]').forEach((c) => c.classList.toggle('active', c === chip));
+    $$('[data-location]').forEach((c) => {
+      const active = c === chip;
+      c.classList.toggle('active', active);
+      c.setAttribute('aria-pressed', String(active));
+    });
     renderInventory();
   }));
   $('#chip-favorites')?.addEventListener('click', (e) => {
@@ -2021,8 +2137,16 @@ function bindEvents() {
       $('#inventory-search').value = '';
       const favChip = $('#chip-favorites');
       if (favChip) { favChip.classList.remove('active'); favChip.setAttribute('aria-pressed', 'false'); }
-      $$('[data-location]').forEach((c) => c.classList.toggle('active', c.dataset.location === 'all'));
-      $$('#inventory-kpis .kpi-card').forEach((c) => c.classList.toggle('active-filter', c.dataset.expiryFilter === 'all'));
+      $$('[data-location]').forEach((c) => {
+        const active = c.dataset.location === 'all';
+        c.classList.toggle('active', active);
+        c.setAttribute('aria-pressed', String(active));
+      });
+      $$('#inventory-kpis .kpi-card').forEach((c) => {
+        const active = c.dataset.expiryFilter === 'all';
+        c.classList.toggle('active-filter', active);
+        c.setAttribute('aria-pressed', String(active));
+      });
       renderInventory(); return;
     }
     const toggle = e.target.closest('[data-toggle-batches]');
@@ -2242,15 +2366,14 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   });
 
-  // logout button
-  const logoutBtn = document.getElementById('btn-logout');
-  if (logoutBtn) logoutBtn.addEventListener('click', async () => { await doLogout(); });
+  // logout buttons (desktop sidebar + mobile header)
+  document.querySelectorAll('#btn-logout, [data-logout]').forEach((lb) => {
+    lb.addEventListener('click', async () => { await doLogout(); });
+  });
 
   function updateLogoutVisibility(){
-    const lb = document.getElementById('btn-logout');
-    if (!lb) return;
     const authed = !!(state.authConfig && state.authConfig.auth_required && (state.authConfig.auth_mode||state.authConfig.mode)==='accounts' && state.authToken);
-    lb.hidden = !authed;
+    document.querySelectorAll('#btn-logout, [data-logout]').forEach((lb) => { lb.hidden = !authed; });
   }
   // (merged into functions below)
 

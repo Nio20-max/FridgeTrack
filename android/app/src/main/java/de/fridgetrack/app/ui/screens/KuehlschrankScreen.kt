@@ -610,7 +610,16 @@ private fun FavoriteAndMinStockFields(
         Switch(
             checked = isFavorite,
             onCheckedChange = onFavoriteChange,
-            colors = SwitchDefaults.colors(checkedTrackColor = FridgeColors.AmberSoon)
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = Color.White,
+                checkedTrackColor = FridgeColors.AmberSoon,
+                checkedBorderColor = FridgeColors.AmberSoon,
+                checkedIconColor = FridgeColors.AmberSoonOnContainer,
+                uncheckedThumbColor = Color.White,
+                uncheckedTrackColor = FridgeColors.InkMuted,
+                uncheckedBorderColor = FridgeColors.InkMuted,
+                uncheckedIconColor = FridgeColors.InkMuted
+            )
         )
     }
     Row(

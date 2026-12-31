@@ -24,11 +24,9 @@ It describes the exact steps to publish **version 2.5.0 / versionCode 6** from
 `docs/screenshots/` contains `inventory.png`, `shopping.png`, `recipes.png`,
 `expenses.png`. All 4 were copied into
 `fastlane/metadata/android/{en-US,de-DE}/images/phoneScreenshots/`.
-**Mismatch caveat:** these are web/UI screenshots from the initial commit
-(2026-12-09) and may not reflect the current Android Material 3 UI or the
-newer auth/onboarding screens. Replace them with actual Android phone
-screenshots from the 2.5.0 release build before publishing if the visuals
-differ.
+These are fresh 1080x2400 Android phone captures from GitHub Actions workflow
+run `52930657769` (Material 3 UI), not web/UI screenshots. They should still be
+refreshed from the 2.5.0 release build if the UI changes during final polish.
 
 ---
 
@@ -95,7 +93,7 @@ git push origin v2.5.0-6
 The tag push triggers `.github/workflows/release.yml`. Wait for the signed
 APK asset and its SHA-256 digest to appear on the GitHub Release.
 
-Then fill the two TODO placeholders in `metadata/de.fridgetrack.app.yml`:
+Then fill the remaining `Builds[0].commit` placeholder in `metadata/de.fridgetrack.app.yml`:
 
 ```yaml
 Binaries:
@@ -108,8 +106,9 @@ Builds:
     commit: "<FULL_COMMIT_SHA_OF_TAG_v2.5.0-6>"
 ```
 
-`AllowedAPKSigningKeys` is already filled; `Builds[0].commit` stays `TODO` until
-the release tag `v2.5.0-6` exists, and `AuthorEmail` stays `TODO`.
+`AuthorEmail` is already set to `github.bridged424@passmail.com` and
+`AllowedAPKSigningKeys` is already filled; only `Builds[0].commit` remains
+`TODO_COMMIT_SHA_OF_TAG_v2.5.0-6` until the release tag `v2.5.0-6` exists.
 
 Sanity-check the APK locally:
 

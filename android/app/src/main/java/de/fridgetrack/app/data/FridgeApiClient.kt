@@ -379,50 +379,52 @@ class FridgeApiClient(
     fun parseRecipes(body: String): List<Recipe> = buildList {
         val arr = asArray(body, "recipes", "items", "data")
         for (i in 0 until arr.length()) {
-            val obj = arr.getJSONObject(i)
-            val ingredients = buildList<RecipeIngredient> {
-                val ingArr = obj.optJSONArray("ingredients") ?: JSONArray()
-                for (j in 0 until ingArr.length()) {
-                    val ing = ingArr.getJSONObject(j)
-                    val qty = runCatching { ing.optDouble("quantity", 1.0) }.getOrDefault(1.0)
-                    val unit = ing.optString("unit", "Stk")
-                    val amountText = formatAmount(qty, unit)
-                    add(
-                        RecipeIngredient(
-                            name = ing.optString("name", "Zutat"),
-                            amount = amountText,
-                            inStock = ing.optBoolean("in_stock", false),
-                            quantity = qty,
-                            unit = unit
-                        )
-                    )
-                }
-            }
-            val instructions = obj.optString("instructions", "")
-                .takeIf { it.isNotBlank() }
-                ?: obj.optString("steps", "")
-            val expiringIngredients = buildList {
-                val arr = obj.optJSONArray("expiring_ingredients") ?: JSONArray()
-                for (k in 0 until arr.length()) {
-                    val value = arr.opt(k)?.toString()?.trim().orEmpty()
-                    if (value.isNotBlank() && value != "null") add(value)
-                }
-            }
-            add(
-                Recipe(
-                    id = obj.optString("id", "rec-$i"),
-                    title = obj.optString("name", obj.optString("title", "Rezept")),
-                    durationMinutes = obj.optInt("prep_minutes", obj.optInt("duration_minutes", 20)) +
-                        obj.optInt("cook_minutes", 0),
-                    servings = obj.optInt("servings", 2).coerceAtLeast(1),
-                    ingredients = ingredients,
-                    instructions = instructions,
-                    description = obj.optString("description", ""),
-                    expiringMatchCount = obj.optInt("expiring_match_count", 0).coerceAtLeast(0),
-                    expiringIngredients = expiringIngredients
-                )
-            )
+            add(parseRecipe(arr.getJSONObject(i), i))
         }
+    }
+
+    /** Parses a single recipe object (e.g. POST /api/recipes response from serialize_recipe_row). */
+    private fun parseRecipe(obj: JSONObject, index: Int = 0): Recipe {
+        val ingredients = buildList<RecipeIngredient> {
+            val ingArr = obj.optJSONArray("ingredients") ?: JSONArray()
+            for (j in 0 until ingArr.length()) {
+                val ing = ingArr.getJSONObject(j)
+                val qty = runCatching { ing.optDouble("quantity", 1.0) }.getOrDefault(1.0)
+                val unit = ing.optString("unit", "Stk")
+                val amountText = formatAmount(qty, unit)
+                add(
+                    RecipeIngredient(
+                        name = ing.optString("name", "Zutat"),
+                        amount = amountText,
+                        inStock = ing.optBoolean("in_stock", false),
+                        quantity = qty,
+                        unit = unit
+                    )
+                )
+            }
+        }
+        val instructions = obj.optString("instructions", "")
+            .takeIf { it.isNotBlank() }
+            ?: obj.optString("steps", "")
+        val expiringIngredients = buildList {
+            val arr = obj.optJSONArray("expiring_ingredients") ?: JSONArray()
+            for (k in 0 until arr.length()) {
+                val value = arr.opt(k)?.toString()?.trim().orEmpty()
+                if (value.isNotBlank() && value != "null") add(value)
+            }
+        }
+        return Recipe(
+            id = obj.optString("id", "rec-$index"),
+            title = obj.optString("name", obj.optString("title", "Rezept")),
+            durationMinutes = obj.optInt("prep_minutes", obj.optInt("duration_minutes", 20)) +
+                obj.optInt("cook_minutes", 0),
+            servings = obj.optInt("servings", 2).coerceAtLeast(1),
+            ingredients = ingredients,
+            instructions = instructions,
+            description = obj.optString("description", ""),
+            expiringMatchCount = obj.optInt("expiring_match_count", 0).coerceAtLeast(0),
+            expiringIngredients = expiringIngredients
+        )
     }
 
     fun parseShopping(body: String): List<ShoppingItem> = buildList {
@@ -708,7 +710,16 @@ class FridgeApiClient(
         get(baseUrl, token, "/api/recipes").getOrNull()?.let { parseRecipes(it) }
 
     suspend fun createRecipe(baseUrl: String, token: String, draft: RecipeDraft): Result<Recipe> =
-        post(baseUrl, token, "/api/recipes", recipePayload(draft)).map { parseRecipes(it).firstOrNull() ?: error("Rezept nicht zurückgegeben") }
+        post(baseUrl, token, "/api/recipes", recipePayload(draft)).map { body ->
+            // POST /api/recipes returns a single serialized recipe object (serialize_recipe_row),
+            // not an array or {"recipes": [...]} wrapper.
+            val trimmed = body.trim()
+            if (trimmed.startsWith("{")) {
+                parseRecipe(JSONObject(trimmed))
+            } else {
+                parseRecipes(body).firstOrNull() ?: error("Rezept nicht zurückgegeben")
+            }
+        }
 
     suspend fun updateRecipe(baseUrl: String, token: String, id: String, draft: RecipeDraft): Result<Recipe> =
         put(baseUrl, token, "/api/recipes/$id", recipePayload(draft)).map { parseRecipes(it).firstOrNull() ?: error("Rezept nicht zurückgegeben") }

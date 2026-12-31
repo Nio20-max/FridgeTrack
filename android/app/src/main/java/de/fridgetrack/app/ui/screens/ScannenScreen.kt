@@ -188,7 +188,7 @@ fun ScannenScreen(
                                 } else {
                                     Icons.Default.ArrowUpward
                                 },
-                                contentDescription = null,
+                                contentDescription = if (mode == ScanMode.REIN) "Rein (Einbuchen)" else "Raus (Verbrauch)",
                                 modifier = Modifier.size(18.dp)
                             )
                         }
@@ -271,7 +271,7 @@ fun ScannenScreen(
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.QrCodeScanner,
-                                    contentDescription = null,
+                                    contentDescription = "Barcode-Scanner",
                                     tint = if (scanMode == ScanMode.REIN) {
                                         FridgeColors.TealFresh
                                     } else {
@@ -300,7 +300,7 @@ fun ScannenScreen(
                                         }
                                     )
                                 ) {
-                                    Icon(Icons.Default.CameraAlt, contentDescription = null)
+                                    Icon(Icons.Default.CameraAlt, contentDescription = "Kamera starten")
                                     Spacer(modifier = Modifier.width(8.dp))
                                     Text("Kamera starten")
                                 }
@@ -398,7 +398,7 @@ fun ScannenScreen(
                             )
                         }
                         TextButton(onClick = { renameTarget = latest }) {
-                            Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Icon(Icons.Default.Edit, contentDescription = "Artikel umbenennen", modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(4.dp))
                             Text("Umbenennen")
                         }
@@ -471,7 +471,7 @@ fun ScannenScreen(
                         )
                         if (canRename) {
                             TextButton(onClick = { renameTarget = event }) {
-                                Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(14.dp))
+                                Icon(Icons.Default.Edit, contentDescription = "Artikel umbenennen", modifier = Modifier.size(14.dp))
                                 Spacer(modifier = Modifier.width(2.dp))
                                 Text("Umbenennen", style = MaterialTheme.typography.labelSmall)
                             }
