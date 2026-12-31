@@ -158,8 +158,6 @@ before F-Droid main because it requires no reproducible build.
    - Application ID: `de.fridgetrack.app`
    - Source repo: `https://github.com/Nio20-max/FridgeTrack`
    - Release APK URL: `https://github.com/Nio20-max/FridgeTrack/releases/download/v2.5.0-6/FridgeTrack.apk`
-   - Signing certificate SHA-256 (64 lowercase hex chars)
-   - APK SHA-256 digest from the release
    - Signing certificate SHA-256: `06b6ce388704de349c7c2204c3bec7590b66a86050e40c4c705378392452de31`
      (lowercase hex, matches `AllowedAPKSigningKeys`).
    - Note that Google ML Kit has been replaced by Apache-2.0 ZXing core 3.5.3 +
