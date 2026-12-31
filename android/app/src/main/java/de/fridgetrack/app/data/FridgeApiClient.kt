@@ -217,7 +217,7 @@ class FridgeApiClient(
 
     /**
      * Probes GET /api/auth/config to discover whether the configured backend
-     * requires interactive login (hosted tier).
+     * requires interactive login (self-hosted auth-required server).
      *
      * Missing endpoint / 404 (self-hosted legacy backend), network errors or
      * malformed responses all resolve to authRequired=false so self-hosted

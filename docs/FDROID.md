@@ -10,7 +10,7 @@ It describes the exact steps to publish **version 2.5.0 / versionCode 6** from
 | --- | --- |
 | `android/app/build.gradle.kts` | `applicationId = de.fridgetrack.app`, `versionCode = 6`, `versionName = "2.5.0"`, `minSdk = 26`, `targetSdk = 35` |
 | Release signing | `signingConfigs.release` reads `FRIDGETRACK_KEYSTORE`, `FRIDGETRACK_KEYSTORE_PASSWORD`, `FRIDGETRACK_KEY_ALIAS` (default `fridgetrack`), `FRIDGETRACK_KEY_PASSWORD`; v2 + v3 signing enabled, v1 disabled |
-| `.github/workflows/release.yml` | Present (untracked sibling work as of 2026-12-30): triggers on `v*` tags + `workflow_dispatch`, decodes `FRIDGETRACK_KEYSTORE_BASE64`, runs `./gradlew assembleRelease`, verifies signature with `apksigner`, publishes signed `FridgeTrack.apk` + `sha256sums.txt` via `gh release create`. Note: GitHub computes `assets[].digest` automatically for the uploaded APK. |
+| `.github/workflows/release.yml` | Present: triggers on `v*` tags + `workflow_dispatch`, decodes `FRIDGETRACK_KEYSTORE_BASE64`, runs `./gradlew assembleRelease`, verifies signature with `apksigner`, publishes signed `FridgeTrack.apk` + `sha256sums.txt` via `gh release create`. Note: GitHub computes `assets[].digest` automatically for the uploaded APK. |
 | Git tags | none yet |
 | Dependencies (barcode / OCR) | **ML Kit removed**; replaced by Apache-2.0 `com.google.zxing:core:3.5.3` + `com.rmtheis:tess-two:9.1.0` with bundled `tessdata_fast` `deu`/`eng` models (Apache-2.0). No Play Services, no `NonFreeDep`, no `NonFreeAssets`. |
 | Reproducibility | **Verified reproducible signed release**: two clean `assembleRelease` builds produced identical SHA-256 digests (`77a62b6f...`) after the deterministic `sdkReleaseDependencyData` task workaround; satisfies F-Droid main `Binaries:` + `AllowedAPKSigningKeys`. IzzyOnDroid accepts the developer-signed APK as well. |
@@ -34,8 +34,7 @@ differ.
 
 ## Step 0 — prerequisite: commit & configure `.github/workflows/release.yml`
 
-The workflow (`.github/workflows/release.yml`, currently untracked sibling
-work) must be committed/pushed before tagging. It triggers on `v*` tags and
+The workflow (`.github/workflows/release.yml`) is committed on `main`. It triggers on `v*` tags and
 `workflow_dispatch`, decodes `FRIDGETRACK_KEYSTORE_BASE64` into
 `$RUNNER_TEMP/fridgetrack-release.keystore`, exports
 `FRIDGETRACK_KEYSTORE` to `$GITHUB_ENV`, builds via
