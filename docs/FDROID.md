@@ -98,15 +98,26 @@ signed APK asset and its SHA-256 digest on the GitHub Release.
 `metadata/de.fridgetrack.app.yml` is already filled (no TODO placeholders):
 
 ```yaml
-Binaries:
-  - https://github.com/Nio20-max/FridgeTrack/releases/download/v2.5.0-6/FridgeTrack.apk
+Binaries: https://github.com/Nio20-max/FridgeTrack/releases/download/v%v-%c/FridgeTrack.apk
 AllowedAPKSigningKeys:
   - "06b6ce388704de349c7c2204c3bec7590b66a86050e40c4c705378392452de31"
 Builds:
   - versionName: 2.5.0
     versionCode: 6
     commit: 76db903ac73757a4d6cf4dfb4aeed1a442936192
+    subdir: android/app
+    gradle:
+      - yes
+    output: app/build/outputs/apk/release/app-release-unsigned.apk
 ```
+
+`Binaries` is a single versioned URL string (not a YAML list): F-Droid
+expands `%v` (versionName) and `%c` (versionCode) for each build, so future
+`v<versionName>-<versionCode>` tags resolve automatically, and it verifies the
+reproducible build output against that upstream-signed APK before using the
+upstream binary. `subdir` is relative to the repository root (`android/app`),
+and `output` is relative to `subdir` (AGP's default
+`app/build/outputs/apk/release/app-release-unsigned.apk` under `android/`).
 
 `AuthorEmail` is `github.bridged424@passmail.com`,
 `AllowedAPKSigningKeys` is filled, and `Builds[0].commit` records the tag

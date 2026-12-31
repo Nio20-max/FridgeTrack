@@ -11,8 +11,7 @@ IssueTracker: https://github.com/Nio20-max/FridgeTrack/issues
 Changelog: https://github.com/Nio20-max/FridgeTrack/releases
 RepoType: git
 Repo: https://github.com/Nio20-max/FridgeTrack
-Binaries:
-  - https://github.com/Nio20-max/FridgeTrack/releases/download/v2.5.0-6/FridgeTrack.apk
+Binaries: https://github.com/Nio20-max/FridgeTrack/releases/download/v%v-%c/FridgeTrack.apk
 AllowedAPKSigningKeys:
   # SHA-256 fingerprint of the release signing cert (lowercase hex, 64 chars):
   #   keytool -list -v -keystore /etc/nixos/secrets/fridgetrack-release.keystore -alias fridgetrack
@@ -26,10 +25,10 @@ Builds:
   - versionName: 2.5.0
     versionCode: 6
     commit: 76db903ac73757a4d6cf4dfb4aeed1a442936192
-    subdir: app
+    subdir: android/app
     gradle:
       - yes
-    output: build/outputs/apk/release/app-release-unsigned.apk
+    output: app/build/outputs/apk/release/app-release-unsigned.apk
 AutoUpdateMode: Version
 UpdateCheckMode: Tags
 CurrentVersion: 2.5.0
