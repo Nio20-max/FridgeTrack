@@ -108,7 +108,7 @@ Builds:
     subdir: android/app
     gradle:
       - yes
-    output: app/build/outputs/apk/release/app-release-unsigned.apk
+    output: build/outputs/apk/release/app-release-unsigned.apk
 ```
 
 `Binaries` is a single versioned URL string (not a YAML list): F-Droid
@@ -116,8 +116,9 @@ expands `%v` (versionName) and `%c` (versionCode) for each build, so future
 `v<versionName>-<versionCode>` tags resolve automatically, and it verifies the
 reproducible build output against that upstream-signed APK before using the
 upstream binary. `subdir` is relative to the repository root (`android/app`),
-and `output` is relative to `subdir` (AGP's default
-`app/build/outputs/apk/release/app-release-unsigned.apk` under `android/`).
+and `output` is relative to `subdir` (`build/outputs/apk/release/app-release-unsigned.apk`
+inside `android/app`, i.e. `android/app/build/outputs/apk/release/app-release-unsigned.apk`
+from the repo root).
 
 `AuthorEmail` is `github.bridged424@passmail.com`,
 `AllowedAPKSigningKeys` is filled, and `Builds[0].commit` records the tag
