@@ -937,10 +937,11 @@ class FridgeApiClient(
         val obj = JSONObject(body.trim())
         val tag = obj.optString("tag_name", "").trim()
         val title = obj.optString("name", "").trim()
-        val versionName = tag.removePrefix("v").removePrefix("V").ifBlank { title }
+        val plainTag = tag.removePrefix("v").removePrefix("V")
+        val versionName = plainTag.replace(Regex("-\\d+$"), "").ifBlank { title }
         require(versionName.isNotBlank()) { "GitHub Release ohne Version" }
         val versionCode = run {
-            val plain = tag.removePrefix("v").removePrefix("V")
+            val plain = plainTag
             val trailingCode = Regex("(?:-|\bcode)(\\d+)$", RegexOption.IGNORE_CASE)
                 .find(tag)?.groupValues?.get(1)
             when {

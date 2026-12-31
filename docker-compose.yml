@@ -19,7 +19,8 @@ services:
     environment:
       # off = no login (trusted LAN / reverse proxy only)
       # token = single shared Bearer token (FRIDGETRACK_API_TOKEN required)
-      # accounts = multi-user accounts (HTTPS + FRIDGETRACK_AUTH_ORIGIN required)
+      # accounts = optional self-hosted multi-user accounts for LAN/VPN
+      #            (HTTPS + FRIDGETRACK_AUTH_ORIGIN required; off by default)
       FRIDGETRACK_AUTH_MODE: "off"
       FRIDGETRACK_DATA_DIR: "/data"
       FRIDGETRACK_DB_PATH: "/data/fridgetrack.db"

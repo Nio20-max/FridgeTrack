@@ -12,12 +12,12 @@ Declared in `backend/requirements.txt`.
 
 | Library | Declared version | License | Project |
 | --- | --- | --- | --- |
-| FastAPI | `>=0.115.0` | MIT | https://github.com/fastapi/fastapi |
-| Uvicorn (`uvicorn[standard]`) | `>=0.32.0` | BSD-3-Clause | https://github.com/encode/uvicorn |
-| Pydantic | `>=2.9.0` | MIT | https://github.com/pydantic/pydantic |
+| FastAPI | `0.141.1` | MIT | https://github.com/fastapi/fastapi |
+| Uvicorn (`uvicorn[standard]`) | `0.51.0` | BSD-3-Clause | https://github.com/encode/uvicorn |
+| Pydantic | `2.13.4` | MIT | https://github.com/pydantic/pydantic |
 | Starlette *(transitive via FastAPI)* | — | BSD-3-Clause | https://github.com/encode/starlette |
-| httpx | `>=0.27.0` | BSD-3-Clause | https://github.com/encode/httpx |
-| pytest | `>=8.0.0` | MIT | https://github.com/pytest-dev/pytest |
+| httpx | `0.28.1` | BSD-3-Clause | https://github.com/encode/httpx |
+| pytest *(dev/test only)* | `9.1.1` | MIT | https://github.com/pytest-dev/pytest |
 
 Optional external CLI used by the Instagram Reel recipe importer (documented in `README.md`
 and invoked via `shutil.which("yt-dlp")` in `backend/services.py`; not a Python requirement):

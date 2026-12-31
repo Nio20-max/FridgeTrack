@@ -1,7 +1,8 @@
 # FridgeTrack – Schnellstart (Selbst-Hosting mit Docker)
 
 FridgeTrack läuft mit **einem Befehl** auf deinem eigenen Rechner, NAS oder Server:
-FastAPI-Backend + deutsche Web-PWA in einem Container, SQLite-Datenbank in einem benannten Docker-Volume.
+FastAPI-Backend + deutsche installierbare Web-App in einem Container, SQLite-Datenbank in einem benannten Docker-Volume.
+Die Web-App nutzt kein Offline-Caching (kein Service Worker); die Android-App hat ein Offline-Outbox.
 
 > **Sicherheitshinweis vorweg:** FridgeTrack ist **ausschließlich selbst gehostet / lokal** — es gibt
 > keinen öffentlichen Dienst und kein Benutzerkonto beim Autor. Standardmäßig ist
@@ -43,7 +44,7 @@ Stoppen: `docker compose down` (Daten bleiben im Volume `fridgetrack_data` erhal
 
 Browser: **http://localhost:8790**
 
-Die Web-PWA ist komplett auf Deutsch: Vorrat, Einkaufsliste, Rezepte, Ausgaben,
+Die installierbare Web-App ist komplett auf Deutsch: Vorrat, Einkaufsliste, Rezepte, Ausgaben,
 Meal-Plan, Barcode-Scan (manuell oder per Kamera).Für den Handy-Homescreen:
 URL im Browser öffnen → „Zum Startbildschirm hinzufügen“.
 
@@ -101,9 +102,12 @@ fridgetrack.example.com {
 }
 ```
 
-Mit Caddy im Docker und gemeinsamem Netzwerk (beispielhaftes Compose-Fragment):
+Mit Caddy im Docker und gemeinsamem Netzwerk: Lege eine **eigene** Overlay-Datei
+`docker-compose.caddy.yml` neben `docker-compose.yml` an (so entsteht kein
+doppeltes Top-Level-`volumes:` und `fridgetrack_data` bleibt erhalten):
 
 ```yaml
+# docker-compose.caddy.yml — ZUSÄTZLICH zu docker-compose.yml
 services:
   caddy:
     image: caddy:2-alpine
@@ -119,11 +123,15 @@ services:
       - fridgetrack
 
 volumes:
+  fridgetrack_data:
   caddy_data:
   caddy_config:
 ```
 
-Files in `docker-compose.yml` ergänzen, `docker compose up -d` ausführen.
+Starten mit `docker compose -f docker-compose.yml -f docker-compose.caddy.yml up -d`.
+Alternativ kannst du den `caddy`-Service direkt in `docker-compose.yml` ergänzen
+und dort **einen einzigen** `volumes:`-Block mit `fridgetrack_data`, `caddy_data`
+und `caddy_config` sowie `- ./Caddyfile:/etc/caddy/Caddyfile:ro` verwenden.
 Server-URL in der Android-App: `https://fridgetrack.example.com`.
 
 **Für eine reine LAN-Domain ohne Internet/ACME** (z. B. `fridge.home`) kannst du in Caddy
@@ -148,8 +156,10 @@ Alle Modi werden über **eine** Variable gesteuert: `FRIDGETRACK_AUTH_MODE`.
 | `off` (Standard) | Einzelner Nutzer auf Loopback / im vertrauenswürdigen LAN / hinter VPN | Kein Login, eine SQLite-DB |
 | `token` | Einzelner Nutzer im LAN, der ein gemeinsames Geheimnis nutzen will | Alle `/api/*` (außer Health/Update-Endpunkte) verlangen `Authorization: Bearer <FRIDGETRACK_API_TOKEN>` |
 
-Es gibt **keinen** gehosteten Mehrbenutzer-Modus und keine Konten — FridgeTrack läuft
-ausschließlich auf deiner eigenen Infrastruktur.
+Es gibt **keinen vom Autor betriebenen öffentlichen Hosting-Dienst**; für
+Mehrbenutzer-Instanzen im LAN/VPN steht optional der selbst gehostete
+`accounts`-Modus zur Verfügung (Standard bleibt `off`, kein Login erforderlich).
+FridgeTrack läuft ausschließlich auf deiner eigenen Infrastruktur.
 
 **`token` aktivieren:**
 

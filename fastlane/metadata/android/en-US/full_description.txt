@@ -17,9 +17,13 @@ Features:
 
 Camera hardware is optional (android.hardware.camera is not required): the app
 also works with a connected HID barcode scanner or manual entry.
+The Android app has an offline outbox for queued changes when your server is
+unreachable; the self-hosted web app is installable but has no offline caching.
 
 Source code: https://github.com/Nio20-max/FridgeTrack
 License: MIT
 
-Self-hosted / local-only: no public hosted service, no account required, no
-Impressum required. You run your own server on loopback or your LAN.
+Self-hosted / local-only: no author-operated public hosted service and no
+account required. Optional self-hosted accounts mode is available for multi-user
+LAN/VPN instances; it is off by default and no login is required. No Impressum
+required — you run your own server on loopback or your LAN.

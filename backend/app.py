@@ -15,8 +15,8 @@ from datetime import date
 from pathlib import Path
 from typing import Any, Optional
 
-from fastapi import BackgroundTasks, FastAPI, HTTPException, Query, status
-from fastapi.responses import FileResponse
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Query, Request, status
+from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from auth import AuthMiddleware, auth_router, init_auth_storage
@@ -259,6 +259,33 @@ class DynamicCORSMiddleware:
 # AuthMiddleware is added before CORS so CORS is the outermost wrapper.
 app.add_middleware(AuthMiddleware)
 app.add_middleware(DynamicCORSMiddleware)
+
+# Security response headers for self-hosters running uvicorn directly (no reverse
+# proxy adding them). Added last so BaseHTTPMiddleware wraps CORS and auth too.
+# CSP mirrors the <meta http-equiv="Content-Security-Policy"> in web/index.html.
+SECURITY_HEADERS = {
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "strict-origin-when-cross-origin",
+    "X-Frame-Options": "DENY",
+    "Permissions-Policy": "camera=(self), microphone=(), geolocation=()",
+    "Content-Security-Policy": (
+        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+        "font-src 'self'; img-src 'self' https: data: blob: http://localhost:* "
+        "http://127.0.0.1:* http://[::1]:*; connect-src 'self'; "
+        "media-src 'self' blob:; worker-src 'self' blob:; object-src 'none'; "
+        "base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+    ),
+}
+
+
+@app.middleware("http")
+async def security_headers_middleware(request: Request, call_next) -> Response:
+    response = await call_next(request)
+    for name, value in SECURITY_HEADERS.items():
+        response.headers.setdefault(name, value)
+    return response
+
+
 app.include_router(auth_router)
 
 
@@ -321,7 +348,8 @@ def _parse_github_release(payload: Any) -> dict[str, Any] | None:
         return None
     tag = str(payload.get("tag_name") or "").strip()
     title = str(payload.get("name") or "").strip()
-    version_name = tag.lstrip("vV") or title
+    # Strip an explicit trailing Android versionCode suffix (e.g. v2.5.0-6 -> 2.5.0).
+    version_name = re.sub(r"-\d+$", "", tag.lstrip("vV")) or title
     if not version_name:
         return None
     assets = payload.get("assets")

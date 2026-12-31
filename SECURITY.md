@@ -1,8 +1,10 @@
 # Security Policy / Sicherheitsrichtlinie
 
 FridgeTrack ist ausschließlich eine selbst gehostete / lokal betriebene App
-(kein öffentlicher Hosting-Dienst, keine hosted accounts). Sicherheit wird
-ernst genommen — bitte hilf uns, Probleme verantwortungsvoll zu melden.
+(kein vom Autor betriebener öffentlicher Hosting-Dienst; optionaler selbst
+gehosteter Konten-Modus für Mehrbenutzer-Instanzen im LAN/VPN, standardmäßig
+aus). Sicherheit wird ernst genommen — bitte hilf uns, Probleme
+verantwortungsvoll zu melden.
 
 ## Supported versions / Unterstützte Versionen
 
@@ -60,7 +62,9 @@ Bitte auf Deutsch oder Englisch schreiben.
   selbst gehostete Instanz mit Login betreibt, verwendet entweder
   `FRIDGETRACK_AUTH_MODE=token` (ein gemeinsames API-Token) oder das opt-in
   `FRIDGETRACK_AUTH_MODE=accounts` mit exakter HTTPS-Origin
-  (`FRIDGETRACK_AUTH_ORIGIN`). Es gibt keinen öffentlichen Hosting-Dienst.
+  (`FRIDGETRACK_AUTH_ORIGIN`). Es gibt keinen vom Autor betriebenen öffentlichen Hosting-Dienst; der
+   `accounts`-Modus ist für selbst gehostete Mehrbenutzer-Instanzen im LAN/VPN
+   gedacht.
 - Im `accounts`-Modus ist Auth Bearer-only (keine Cookies → kein Cookie-CSRF);
   `POST /api/auth/register` und `/api/auth/login` erzwingen die exakte Origin
   bei Browser-Requests; Passwörter werden mit scrypt (`N=2**16, r=8, p=1`)

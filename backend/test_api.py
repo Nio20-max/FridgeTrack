@@ -1402,7 +1402,7 @@ def test_app_latest_uses_github_release_and_caches(client: TestClient, monkeypat
         assert resp.status_code == 200
         assert resp.json() == {
             "version_code": 6,
-            "version_name": "2.4.1-6",
+            "version_name": "2.4.1",
             "apk_url": "https://github.com/Nio20-max/FridgeTrack/releases/download/v2.4.1-6/FridgeTrack.apk",
             "changelog": "- Fix APK updater\n- Use GitHub Releases",
             "sha256": "a" * 64,
@@ -1424,6 +1424,26 @@ def test_app_latest_uses_github_release_and_caches(client: TestClient, monkeypat
         resp3 = client.get("/api/app/latest")
     assert resp3.status_code == 200
     assert resp3.json() == resp.json()
+
+
+def test_parse_github_release_strips_version_code_suffix_from_version_name():
+    payload = {
+        "tag_name": "v2.5.0-6",
+        "name": "FridgeTrack 2.5.0",
+        "body": "- Release notes",
+        "assets": [
+            {
+                "name": "FridgeTrack.apk",
+                "browser_download_url": "https://github.com/Nio20-max/FridgeTrack/releases/download/v2.5.0-6/FridgeTrack.apk",
+                "digest": "sha256:" + "b" * 64,
+            }
+        ],
+    }
+    parsed = app_module._parse_github_release(payload)
+    assert parsed is not None
+    assert parsed["version_code"] == 6
+    assert parsed["version_name"] == "2.5.0"
+    assert parsed["sha256"] == "b" * 64
 
 
 def test_app_latest_github_release_without_apk_falls_back(client: TestClient, monkeypatch):
@@ -3160,6 +3180,7 @@ def test_auth_accounts_public_app_update_endpoints_leak_no_user_data(
         encoding="utf-8",
     )
     monkeypatch.setenv("FRIDGETRACK_APP_DIR", str(app_dir))
+    monkeypatch.setattr(app_module, "_fetch_github_latest_release", lambda: None)
     auth_module._rate_attempts.clear()
 
     reg = auth_client.post(
