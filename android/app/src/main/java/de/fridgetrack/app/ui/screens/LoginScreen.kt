@@ -1,10 +1,7 @@
 package de.fridgetrack.app.ui.screens
 
-import android.content.Intent
-import android.net.Uri
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -37,7 +34,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -51,7 +47,8 @@ import kotlinx.coroutines.launch
 private const val MIN_PASSWORD_LENGTH = 10
 
 /**
- * Shown only when GET /api/auth/config reports auth_required=true (hosted tier).
+ * Shown only when the self-hosted backend requires authentication
+ * (GET /api/auth/config reports auth_required=true, e.g. optional accounts mode).
  * On success the returned session token is saved into AppSettings.apiToken, which
  * FridgeApiClient already sends as an Authorization: Bearer header.
  */
@@ -70,13 +67,6 @@ fun LoginScreen(
     var password by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
-
-    fun openLegalUrl(urlRes: Int) {
-        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(context.getString(urlRes))).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        runCatching { context.startActivity(intent) }
-    }
 
     fun submit() {
         if (busy) return
@@ -186,33 +176,6 @@ fun LoginScreen(
                     )
                 } else {
                     Text(stringResource(R.string.login_button))
-                }
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.Center,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                TextButton(onClick = { openLegalUrl(R.string.legal_privacy_url) }) {
-                    Text(
-                        text = stringResource(R.string.legal_privacy_label),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = FridgeColors.TealFresh,
-                        textDecoration = TextDecoration.Underline
-                    )
-                }
-                Text(
-                    text = "·",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                TextButton(onClick = { openLegalUrl(R.string.legal_imprint_url) }) {
-                    Text(
-                        text = stringResource(R.string.legal_imprint_label),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = FridgeColors.TealFresh,
-                        textDecoration = TextDecoration.Underline
-                    )
                 }
             }
             TextButton(onClick = onOpenServerSettings, enabled = !busy) {

@@ -1,8 +1,8 @@
 # Security Policy / Sicherheitsrichtlinie
 
-FridgeTrack wird als Self-Hosted-App und optional als kostenloser gehosteter
-Konten-Tarif betrieben. Sicherheit wird ernst genommen — bitte hilf uns,
-Probleme verantwortungsvoll zu melden.
+FridgeTrack ist ausschließlich eine selbst gehostete / lokal betriebene App
+(kein öffentlicher Hosting-Dienst, keine hosted accounts). Sicherheit wird
+ernst genommen — bitte hilf uns, Probleme verantwortungsvoll zu melden.
 
 ## Supported versions / Unterstützte Versionen
 
@@ -34,7 +34,7 @@ Bitte auf Deutsch oder Englisch schreiben.
 
 ### Was in die Meldung gehört / What to include
 
-- Betroffene Komponente und Version/Commit (`backend/`, `web/`, `website/`,
+- Betroffene Komponente und Version/Commit (`backend/`, `web/`,
   `android/`, Deployment/Reverse-Proxy)
 - Auslöser und Auswirkung (z. B. Auth-Bypass, Tenant-Isolation, SSRF, XSS,
   Secret-Leak), idealerweise minimale Reproduktionsschritte
@@ -49,16 +49,18 @@ Bitte auf Deutsch oder Englisch schreiben.
 3. Bitte gib uns angemessene Zeit zur Behebung, bevor Details öffentlich gemacht
    werden. Bitte keine aktive Ausnutzung über die minimale Reproduktion hinaus
    durchführen — insbesondere keine Brute-Force-, DoS- oder Massenabfragen
-   gegen fremde Konten oder den gehosteten Dienst.
+   gegen fremde Konten oder fremde selbst gehostete Instanzen.
 
 ## Bekannte Härtungsgrenzen / Known hardening boundaries
 
 - `FRIDGETRACK_AUTH_MODE=off` ist **bewusst ohne Login** und nur für private,
   nicht öffentlich erreichbare Netze gedacht (z. B. WireGuard / LAN). Ein
   öffentlich erreichbarer Port in diesem Modus ist keine Schwachstelle im Code,
-  sondern ein Konfigurationsfehler — öffentliche Instanzen MÜSSEN
+  sondern ein Konfigurationsfehler. Wer eine über das Netz erreichbare
+  selbst gehostete Instanz mit Login betreibt, verwendet entweder
+  `FRIDGETRACK_AUTH_MODE=token` (ein gemeinsames API-Token) oder das opt-in
   `FRIDGETRACK_AUTH_MODE=accounts` mit exakter HTTPS-Origin
-  (`FRIDGETRACK_AUTH_ORIGIN`) verwenden.
+  (`FRIDGETRACK_AUTH_ORIGIN`). Es gibt keinen öffentlichen Hosting-Dienst.
 - Im `accounts`-Modus ist Auth Bearer-only (keine Cookies → kein Cookie-CSRF);
   `POST /api/auth/register` und `/api/auth/login` erzwingen die exakte Origin
   bei Browser-Requests; Passwörter werden mit scrypt (`N=2**16, r=8, p=1`)
@@ -66,8 +68,8 @@ Bitte auf Deutsch oder Englisch schreiben.
 - Outbound HTTP (Rezept-Import, Barcode-Lookup, App-Update) ist auf HTTPS,
   gepinnte IP-Adressen und blockierte private/loopback/link-local/metadata-Ziele
   beschränkt; ungültige Auth-Konfiguration bricht den Start ab (fail closed).
-- Quotas/Rate-Limits für den gehosteten Tarif werden schrittweise verschärft;
-  Meldungen zu Missbrauch bitte ebenfalls vertraulich an oben genannte Konten.
+- Rate-Limits für Login/Registrierung sind konfiguriert; Meldungen zu Missbrauch
+  bitte ebenfalls vertraulich an oben genannte Konten.
 
 ## Secrets / Geheimnisse
 

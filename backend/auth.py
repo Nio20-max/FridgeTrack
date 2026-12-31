@@ -1,10 +1,12 @@
-"""Optional authentication for FridgeTrack.
+"""Optional authentication for self-hosted FridgeTrack deployments.
+
+There is no public hosted tier; every instance is self-hosted/local-only.
 
 Modes (FRIDGETRACK_AUTH_MODE):
   off      - no auth, zero schema or behaviour changes (default, self-hosted)
   token    - single shared Bearer token on all /api/* except exempt paths
-  accounts - per-user accounts with isolated SQLite databases under
-             <data_dir>/users/<user_id>/fridgetrack.db
+  accounts - opt-in, strictly self-hosted per-user accounts with isolated SQLite
+             databases under <data_dir>/users/<user_id>/fridgetrack.db
 
 Design trade-off for accounts mode: per-user DB files selected via a
 ContextVar give complete data isolation without modifying ~40 existing SQL
@@ -523,7 +525,7 @@ def _delete_user_data(data_dir: str | Path, user_id: str) -> bool:
 def delete_me(request: Request) -> JSONResponse:
     """Delete the authenticated account, all its sessions, and its isolated DB.
 
-    Required for privacy/store data-deletion policies. All registry writes happen
+    Required for local data-deletion policies. All registry writes happen
     in a single transaction so sessions and the user row disappear together.
     """
     if get_auth_mode() != "accounts":

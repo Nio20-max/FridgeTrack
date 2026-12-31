@@ -23,8 +23,6 @@ funktioniert auch mit angeschlossenem HID-Scanner oder manueller Eingabe.
 Quellcode: https://github.com/Nio20-max/FridgeTrack
 Lizenz: MIT
 
-Datenschutz / Impressum (nur für den gehosteten Tarif — diese Rechtsseiten sind
-Entwürfe bis zur Ergänzung der Betreiberangaben; beim Selbst-Hosting gibt es
-keinen Betreiber):
-https://fridgetrack.duckdns.org/datenschutz.html
-https://fridgetrack.duckdns.org/impressum.html
+Selbst gehostet / lokal: kein öffentlicher gehosteter Dienst, kein Konto
+erforderlich, kein Impressum erforderlich. Du betreibst deinen eigenen Server
+auf Loopback oder im LAN.

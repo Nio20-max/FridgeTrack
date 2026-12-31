@@ -59,7 +59,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.foundation.layout.size
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import de.fridgetrack.app.R
 import androidx.core.content.FileProvider
@@ -392,13 +391,6 @@ private fun SettingsDialog(
     var availableRelease by remember { mutableStateOf<FridgeApiClient.AppRelease?>(null) }
     var updateProgress by remember { mutableStateOf<Int?>(null) }
 
-    fun openLegalUrl(urlRes: Int) {
-        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(context.getString(urlRes))).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        runCatching { context.startActivity(intent) }
-    }
-
     fun checkForUpdates() {
         updateStatus = "Suche nach Updates…"
         availableRelease = null
@@ -556,39 +548,6 @@ private fun SettingsDialog(
                     }
                 }
 
-                HorizontalDivider(color = FridgeColors.CardBorder)
-                Text(
-                    text = stringResource(R.string.legal_self_hosted_note),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    TextButton(onClick = { openLegalUrl(R.string.legal_privacy_url) }) {
-                        Text(
-                            text = stringResource(R.string.legal_privacy_label),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = FridgeColors.TealFresh,
-                            textDecoration = TextDecoration.Underline
-                        )
-                    }
-                    Text(
-                        text = "·",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    TextButton(onClick = { openLegalUrl(R.string.legal_imprint_url) }) {
-                        Text(
-                            text = stringResource(R.string.legal_imprint_label),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = FridgeColors.TealFresh,
-                            textDecoration = TextDecoration.Underline
-                        )
-                    }
-                }
             }
         },
         confirmButton = {

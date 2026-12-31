@@ -1,6 +1,7 @@
 # FridgeTrack – Fehlerbehebung (Troubleshooting)
 
-Konkrete Ursachen und Fixes für die häufigsten Probleme bei der Selbst-Host-Installation.
+Konkrete Ursachen und Fixes für die häufigsten Probleme bei der lokalen Selbst-Host-Installation
+(Loopback / LAN / eigener Reverse-Proxy). Es gibt keinen gehosteten Dienst.
 Vorher prüfen: `docker compose ps`, `docker compose logs -f fridgetrack`,
 `curl -v http://localhost:8790/api/health`.
 
@@ -44,10 +45,10 @@ Für ein vertrauenswürdiges LAN genügt alternativ der Schalter **„LAN-Klarte
 HTTPS ist langfristig sicherer (keine Klartext-Token im WLAN) und nötig für den
 Web-Kamera-Scan.
 
-**Ursache 3: Auth aktiviert, aber kein Token / keine Anmeldung in der App.**
-Bei `FRIDGETRACK_AUTH_MODE=token` oder `accounts` liefert die API `401` → die App
-meldet Offline. Siehe [401 unauthorized](#401-unauthorized) und in der App die
-Zugangsdaten/Bearer-Token-Einstellung prüfen.
+**Ursache 3: Token-Auth aktiviert, aber kein Token in der App.**
+Bei `FRIDGETRACK_AUTH_MODE=token` liefert die API `401` → die App meldet Offline.
+Siehe [401 unauthorized](#401-unauthorized) und in der App die
+Bearer-Token-Einstellung prüfen.
 
 **Ursache 4: Container läuft nicht / Healthcheck rot.**
 `docker compose logs --tail=100 fridgetrack` lesen; bei `address already in use`
@@ -78,8 +79,8 @@ eine LAN-Domain ohne TLS ist die Kamera-API nicht verfügbar.
 
 ## 403 `{"detail":"Origin not allowed"}`
 
-**Ursache:** Bei aktivierter Authentifizierung (`token` oder `accounts`) sendet der
-Browser bei schreibenden Requests (`POST`/`PUT`/`DELETE`) einen `Origin`-Header.
+**Ursache:** Bei aktivierter Token-Authentifizierung (`token`) und nicht-Loopback-Host
+sendet der Browser bei schreibenden Requests (`POST`/`PUT`/`DELETE`) einen `Origin`-Header.
 Dieser muss **exakt** `FRIDGETRACK_AUTH_ORIGIN` entsprechen. Ist die Variable leer,
 falsch oder mit `*` / Pfad / `http://` gesetzt, blockiert die Auth-Middleware den Request.
 
@@ -87,16 +88,15 @@ falsch oder mit `*` / Pfad / `http://` gesetzt, blockiert die Auth-Middleware de
 
 ```yaml
 environment:
-  FRIDGETRACK_AUTH_MODE: "accounts"          # oder "token"
-  FRIDGETRACK_AUTH_ORIGIN: "https://fridgetrack.example.com"  # exakt, kein '*', kein Pfad, kein http://
+  FRIDGETRACK_AUTH_MODE: "token"
+  FRIDGETRACK_AUTH_ORIGIN: "https://fridge.home"  # exakt, kein '*', kein Pfad, kein http://
 ```
 
 - Kein Trailing Slash, kein Port, falls 443 genutzt wird; bei Port 8443 z. B.
-  `https://fridgetrack.example.com:8443`.
+  `https://fridge.home:8443`.
 - Die **im Browser tatsächlich geöffnete** Origin muss übereinstimmen
   (`https://` vs. `http://`, `www.` vs. ohne `www.`, Port!).
-- Bei `accounts` ist `FRIDGETRACK_AUTH_ORIGIN` zwingend; der Container startet sonst
-  gar nicht (Fail-Closed). Nach Änderung `docker compose up -d` ausführen.
+- Nach Änderung `docker compose up -d` ausführen.
 - Bei nicht-Loopback-Hosts ist wildcard CORS generell deaktiviert; ohne passende Origin
   bzw. ohne passendes Origin-Schema werden auch Preflight-Requests nicht freigegeben.
 
@@ -104,7 +104,7 @@ environment:
 
 ## 401 `{"detail":"Authentication required"}`
 
-**Ursache:** `FRIDGETRACK_AUTH_MODE` ist `token` oder `accounts`, aber der Request
+**Ursache:** `FRIDGETRACK_AUTH_MODE` ist `token`, aber der Request
 trägt kein gültiges `Authorization: Bearer <TOKEN>`.
 
 **Fix für `token`-Modus:**
@@ -120,28 +120,21 @@ trägt kein gültiges `Authorization: Bearer <TOKEN>`.
   Leerzeichen, kein `Bearer `-Präfix im Feld, falls die App den Header selbst baut).
 - Geheimnis ggf. neu erzeugen: `openssl rand -hex 32`, in `.env` eintragen, neu starten.
 
-**Fix für `accounts`-Modus:**
-- Über `/api/auth/register` (oder `/api/auth/login` bei bestehendem Konto) anmelden;
-  die Antwort enthält `access_token`, der als `Bearer` verwendet wird.
-- Session abgelaufen? `FRIDGETRACK_SESSION_TTL_SECONDS` (Standard 86400 s) → erneut login.
-- Alte Sessions nach Account-Löschung oder DB-Restore: `POST /api/auth/logout` bzw.
-  neu anmelden.
-
 **Hinweis:** `/api/health`, `/api/app/latest` und `/api/app/latest.apk` sind bewusst
 öffentlich, damit Healthcheck und App-Update-Prüfung funktionieren.
 
 ---
 
-## ACME / DuckDNS: Zertifikat wird nicht ausgestellt
+## TLS / Zertifikat im LAN wird nicht ausgestellt
 
 **Symptom:** Caddy/Traefik-log: `challenge failed`, `timeout`, `unauthorized`,
 `404` auf `/.well-known/acme-challenge/`, oder `connection refused`.
 
-**Checkliste / Fix:**
-1. **DNS zeigt auf den richtigen Host:** `dig +short fridge.example.com` (oder DuckDNS-
-   Domain) muss die **öffentliche IP** des Docker-Hosts zurückgeben. DuckDNS-IP ggf. mit
-   `curl "https://www.duckdns.org/update?domains=<name>&token=<token>&ip="` aktualisieren.
-2. **Ports 80 und 443** müssen von außen zum Host durchreichen (Router-Portfreigabe,
+**Checkliste / Fix für lokale / ACME-Zertifikate:**
+1. **DNS zeigt auf den richtigen Host:** `dig +short fridge.example.com` muss die
+   **öffentliche IP** des Docker-Hosts zurückgeben, falls du eine eigene Domain mit
+   Let’s Encrypt nutzt.
+2. **Ports 80 und 443** müssen zum Host durchreichen (Router-Portfreigabe,
    UFW/firewalld: `sudo ufw allow 80,443/tcp`). Für HTTP-01 ist Port 80 zwingend offen.
 3. **Caddy-Laufzeit**: `Caddyfile` mit `:80`-Zugriff testen; Logs:
    `docker compose logs -f caddy`. Kein anderer Prozess darf Port 80/443 belegen
@@ -151,10 +144,10 @@ trägt kein gültiges `Authorization: Bearer <TOKEN>`.
    im Minutentakt neu starten.
 5. **Keine HTTP-Weiterleitung auf HTTPS erzwingen**, bevor ACME funktioniert – Caddy
    löst `/.well-known/acme-challenge/` selbst auf Port 80.
-6. **Internes LAN ohne öffentliche IP:** ACME/HTTP-01 funktioniert nicht. Entweder
-   eigene CA / selbstsigniertes Zertifikat in Caddy (`tls /etc/caddy/cert.pem /etc/caddy/key.pem`)
-   und Zertifikat auf den Geräten vertrauen, oder DNS-01-Challenge mit DuckDNS-API
-   (nur bei Unterstützung) / internem ACME-Server verwenden.
+6. **Internes LAN ohne öffentliche IP:** ACME/HTTP-01 funktioniert nicht. Eigene CA /
+   selbstsigniertes Zertifikat in Caddy (`tls /etc/caddy/cert.pem /etc/caddy/key.pem`)
+   verwenden und Zertifikat auf den Geräten vertrauen (siehe
+   [QUICKSTART.md](QUICKSTART.md#4-https-mit-caddy-empfohlen-für-handy--lan-domain)).
 7. **Origin nach TLS-Wechsel anpassen:** `FRIDGETRACK_AUTH_ORIGIN` muss genau die neue
    `https://…`-Origin enthalten, sonst 403 (siehe oben).
 
@@ -196,7 +189,7 @@ aus Sicherheitsgründen abgebrochen – das ist kein Server-Bug.
 oder Healthcheck rot.
 
 **Ursache:** Der Container läuft als Nicht-Root-User `fridgetrack` (UID/GID 10001)
-und muss in `/data` schreiben dürfen (DB, `-wal`, `-shm`, `users/`, `app/`).
+und muss in `/data` schreiben dürfen (DB, `-wal`, `-shm`, `app/`).
 Typischer Auslöser: ein per Bind-Mount eingehängtes Host-Verzeichnis mit root- ownership,
 oder eine mit Root erstellte `fridgetrack.db`.
 
@@ -219,7 +212,6 @@ Weiteres:
 - Kein `read_only: true` oder `:ro` auf `/data` setzen.
 - Keine SQLite-DB auf NFS/SMB mit unpassenden Owner-/Lock-Semantiken ablegen.
 - Nach `docker cp` von außen: Owner auf 10001:10001 setzen.
-- Im `accounts`-Modus zusätzlich `/data/users/` prüfen (dort liegen die User-DBs).
 
 ---
 

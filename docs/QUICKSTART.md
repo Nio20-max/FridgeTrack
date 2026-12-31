@@ -3,11 +3,13 @@
 FridgeTrack läuft mit **einem Befehl** auf deinem eigenen Rechner, NAS oder Server:
 FastAPI-Backend + deutsche Web-PWA in einem Container, SQLite-Datenbank in einem benannten Docker-Volume.
 
-> **Sicherheitshinweis vorweg:** Standardmäßig ist `FRIDGETRACK_AUTH_MODE=off` (kein Login).
-> Der Container lauscht intern auf `0.0.0.0:8790`, wird aber von `docker-compose.yml`
-> nur auf `127.0.0.1:8790` (nur dieser Rechner) veröffentlicht. Öffne Port 8790
-> **niemals direkt ins Internet**, solange die Authentifizierung aus ist. Für LAN-Nutzung
-> ist `off` okay; für öffentliche Erreichbarkeit zwingend HTTPS + Auth (siehe Schritt 5).
+> **Sicherheitshinweis vorweg:** FridgeTrack ist **ausschließlich selbst gehostet / lokal** — es gibt
+> keinen öffentlichen Dienst und kein Benutzerkonto beim Autor. Standardmäßig ist
+> `FRIDGETRACK_AUTH_MODE=off` (kein Login). Der Container lauscht intern auf `0.0.0.0:8790`,
+> wird aber von `docker-compose.yml` nur auf `127.0.0.1:8790` (nur dieser Rechner) veröffentlicht.
+> Öffne Port 8790 **niemals direkt ins Internet**. Für LAN-Nutzung ist `off` im vertrauenswürdigen
+> Netz okay; für HTTP-Zugriff über das LAN kann optional `FRIDGETRACK_AUTH_MODE=token` mit HTTPS
+> per Caddy gesetzt werden (siehe Schritt 5).
 
 ## Voraussetzungen
 
@@ -134,19 +136,20 @@ fridge.home {
 }
 ```
 
-Oder DuckDNS + Let’s Encrypt: Domain auf die öffentliche IP des Hosts zeigen lassen,
-Port 80/443 weiterleiten und die `Caddyfile` mit der DuckDNS-Domain verwenden.
-Details zu Fehlern dabei: [TROUBLESHOOTING.md](TROUBLESHOOTING.md#acme--duckdns).
+Für einen lokalen Reverse-Proxy im LAN ohne öffentliche Domain genügt das obige
+Beispiel mit eigenem Zertifikat (`fridge.home`); Port 8790 bleibt dabei auf Loopback.
 
-## 5. Authentifizierung einschalten
+## 5. Optional: Token-Authentifizierung für das LAN
 
 Alle Modi werden über **eine** Variable gesteuert: `FRIDGETRACK_AUTH_MODE`.
 
 | Modus | Für wen | Wirkung |
 | --- | --- | --- |
-| `off` (Standard) | Einzelner Nutzer im vertrauenswürdigen LAN / hinter VPN | Kein Login, eine SQLite-DB |
-| `token` | Einzelner Nutzer, der ein gemeinsames Geheimnis nutzen will | Alle `/api/*` (außer Health/Update-Endpunkte) verlangen `Authorization: Bearer <FRIDGETRACK_API_TOKEN>` |
-| `accounts` | Mehrere Nutzer / öffentlich erreichbar | Eigene Konten + getrennte SQLite-DB pro Konto; **exakte HTTPS-Origin Pflicht** |
+| `off` (Standard) | Einzelner Nutzer auf Loopback / im vertrauenswürdigen LAN / hinter VPN | Kein Login, eine SQLite-DB |
+| `token` | Einzelner Nutzer im LAN, der ein gemeinsames Geheimnis nutzen will | Alle `/api/*` (außer Health/Update-Endpunkte) verlangen `Authorization: Bearer <FRIDGETRACK_API_TOKEN>` |
+
+Es gibt **keinen** gehosteten Mehrbenutzer-Modus und keine Konten — FridgeTrack läuft
+ausschließlich auf deiner eigenen Infrastruktur.
 
 **`token` aktivieren:**
 
@@ -160,25 +163,11 @@ Und in `docker-compose.yml` bei `environment` auskommentieren/ergänzen:
 ```yaml
 FRIDGETRACK_AUTH_MODE: "token"
 FRIDGETRACK_API_TOKEN: "${FRIDGETRACK_API_TOKEN}"
-# Bei Zugriff über einen Nicht-Loopback-Host zusätzlich:
-# FRIDGETRACK_AUTH_ORIGIN: "https://fridgetrack.example.com"
+# Bei Zugriff über einen Nicht-Loopback-Host zusätzlich (exakte HTTPS-Origin):
+# FRIDGETRACK_AUTH_ORIGIN: "https://fridge.home"
 ```
 
 `docker compose up -d` und `curl -H "Authorization: Bearer $FRIDGETRACK_API_TOKEN" http://localhost:8790/api/items` testen.
-
-**`accounts` aktivieren (nur über HTTPS!):**
-
-```yaml
-FRIDGETRACK_AUTH_MODE: "accounts"
-FRIDGETRACK_AUTH_ORIGIN: "https://fridgetrack.example.com"
-FRIDGETRACK_REGISTRATION_ENABLED: "1"   # 0 = keine neuen Registrierungen
-```
-
-`FRIDGETRACK_AUTH_ORIGIN` **muss** eine exakte `https://host[:port]`-Origin sein
-(kein `*`, kein Pfad). Bei fehlender/ungültiger Origin weigert sich der Server zu starten
-bzw. lehnt Browser-Schreibzugriffe mit `403 Origin not allowed` ab.
-Im `accounts`-Modus legt die Web-App ein Login/Registrierung an; jeder Account bekommt
-eine eigene Datenbank unter `/data/users/<user_id>/fridgetrack.db`.
 
 Ein unbekannter Wert für `FRIDGETRACK_AUTH_MODE` lässt den Server absichtlich nicht starten
 („fail closed“) – es gibt kein stummes Zurückfallen auf `off`.
@@ -197,9 +186,6 @@ docker compose exec -T fridgetrack \
 docker cp fridgetrack:/data/backup.db backups/fridgetrack-$(date +%F).db
 docker compose exec -T fridgetrack rm -f /data/backup.db
 ```
-
-> Im `accounts`-Modus enthält `/data/fridgetrack.db` **nur** Benutzer und Sessions.
-> Zusätzlich müssen alle Datenbanken unter `/data/users/*/fridgetrack.db` gesichert werden!
 
 **Alternative: komplettes Volume sichern** (Container kurz stoppen für konsistenten Stand):
 
@@ -253,4 +239,3 @@ Embed/HTML-Fallback; funktioniert dieser nicht, schlägt der Import fehl.
 
 - Probleme? Siehe [TROUBLESHOOTING.md](TROUBLESHOOTING.md)
 - Alle Env-Variablen & Architektur: [README.md](../README.md)
-- Gehosteter Betrieb mit Accounts: [HOSTED-TIER.md](HOSTED-TIER.md)

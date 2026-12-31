@@ -3434,7 +3434,7 @@ def test_h4_non_loopback_host_off_mode_never_reflects_origin(auth_client: TestCl
     monkeypatch.delenv("FRIDGETRACK_AUTH_ORIGIN", raising=False)
     r = auth_client.get(
         "/api/health",
-        headers={"Host": "fridgetrack.duckdns.org", "Origin": "https://evil.example"},
+        headers={"Host": "fridge.example.org", "Origin": "https://evil.example"},
     )
     assert r.status_code == 200
     assert "access-control-allow-origin" not in r.headers
@@ -3443,7 +3443,7 @@ def test_h4_non_loopback_host_off_mode_never_reflects_origin(auth_client: TestCl
     preflight = auth_client.options(
         "/api/items",
         headers={
-            "Host": "fridgetrack.duckdns.org",
+            "Host": "fridge.example.org",
             "Origin": "https://evil.example",
             "Access-Control-Request-Method": "GET",
         },
@@ -3465,7 +3465,7 @@ def test_auth_accounts_public_auth_endpoints_enforce_origin(auth_client: TestCli
     state-changing credential endpoints). Non-browser clients without Origin
     must keep working."""
     monkeypatch.setenv("FRIDGETRACK_AUTH_MODE", "accounts")
-    monkeypatch.setenv("FRIDGETRACK_AUTH_ORIGIN", "https://fridgetrack.duckdns.org")
+    monkeypatch.setenv("FRIDGETRACK_AUTH_ORIGIN", "https://fridge.example.org")
 
     # Mismatched Origin -> 403 (fail closed) for register and login
     bad_reg = auth_client.post(
@@ -3488,7 +3488,7 @@ def test_auth_accounts_public_auth_endpoints_enforce_origin(auth_client: TestCli
     good_reg = auth_client.post(
         "/api/auth/register",
         json={"username": "alice", "password": "AlicePass123"},
-        headers={"Origin": "https://fridgetrack.duckdns.org"},
+        headers={"Origin": "https://fridge.example.org"},
     )
     assert good_reg.status_code == 201
     assert good_reg.json()["username"] == "alice"
@@ -3497,7 +3497,7 @@ def test_auth_accounts_public_auth_endpoints_enforce_origin(auth_client: TestCli
     good_login = auth_client.post(
         "/api/auth/login",
         json={"username": "alice", "password": "AlicePass123"},
-        headers={"Origin": "https://fridgetrack.duckdns.org"},
+        headers={"Origin": "https://fridge.example.org"},
     )
     assert good_login.status_code == 200
     assert good_login.json()["access_token"]
@@ -3536,7 +3536,7 @@ def test_auth_public_auth_origin_check_only_in_accounts_mode(auth_client: TestCl
     # token mode: origin enforcement is not applied (token mode keeps existing behavior)
     monkeypatch.setenv("FRIDGETRACK_AUTH_MODE", "token")
     monkeypatch.setenv("FRIDGETRACK_API_TOKEN", "super-secret-token")
-    monkeypatch.setenv("FRIDGETRACK_AUTH_ORIGIN", "https://fridgetrack.duckdns.org")
+    monkeypatch.setenv("FRIDGETRACK_AUTH_ORIGIN", "https://fridge.example.org")
     # /api/auth/login is 404 in token mode (accounts-only endpoint), not 403
     r2 = auth_client.post(
         "/api/auth/login",

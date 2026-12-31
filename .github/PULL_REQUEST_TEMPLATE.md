@@ -13,7 +13,7 @@
 
 - [ ] Keine Secrets, Tokens oder persönlichen Daten in Code, Logs oder Diff / No secrets, tokens or personal data in code, logs or diff
 - [ ] `pytest -q backend/test_api.py` bestanden (bei Backend-Änderungen) / passing (for backend changes)
-- [ ] `node --check web/app.js` und `node --check website/app.js` bestanden (bei JS-Änderungen) / passing (for JS changes)
+- [ ] `node --check web/app.js` bestanden (bei JS-Änderungen) / passing (for JS changes)
 - [ ] `git diff --check` bestanden / passing
 - [ ] Self-Hosting-Modus ohne Login (`FRIDGETRACK_AUTH_MODE=off`) bleibt funktionsfähig / no-login self-hosted mode still works
 - [ ] Gehosteter Konten-Modus (`accounts`) und Tenant-Isolation bleiben intakt / accounts mode & tenant isolation intact

@@ -21,9 +21,8 @@ It describes the exact steps to publish **version 2.5.0 / versionCode 6** from
 
 ### Screenshots note
 
-`docs/screenshots/` and `website/images/` are byte-identical copies of
-`inventory.png`, `shopping.png`, `recipes.png`, `expenses.png` (verified by size;
-`sha256sum` confirms). All 4 were copied into
+`docs/screenshots/` contains `inventory.png`, `shopping.png`, `recipes.png`,
+`expenses.png`. All 4 were copied into
 `fastlane/metadata/android/{en-US,de-DE}/images/phoneScreenshots/`.
 **Mismatch caveat:** these are web/UI screenshots from the initial commit
 (2026-12-09) and may not reflect the current Android Material 3 UI or the
@@ -111,8 +110,7 @@ Builds:
 ```
 
 `AllowedAPKSigningKeys` is already filled; `Builds[0].commit` stays `TODO` until
-the release tag `v2.5.0-6` exists, and `AuthorEmail` stays `TODO` pending nio's
-legal email.
+the release tag `v2.5.0-6` exists, and `AuthorEmail` stays `TODO`.
 
 Sanity-check the APK locally:
 
@@ -233,15 +231,12 @@ fdroid verify --verbose de.fridgetrack.app
   `tessdata_fast` deu/eng models are all Apache-2.0.
 - `NonFreeNet` was previously set because Google ML Kit could contact Google
   servers for model downloads. That path no longer exists. FridgeTrack's
-  core backend is self-hosted by the user, with no required third-party
+  core backend is self-hosted locally by the user, with no required third-party
   service. Recipe URL/JSON-LD import, Open Food Facts / Open Beauty Facts /
-  Open Products Facts lookups, and the optional hosted mode at
-  `https://fridgetrack.duckdns.org` are all user-triggered or optional — they
-  do not make any non-free network service a requirement of the app. If a
-  future F-Droid reviewer interprets the optional hosted tier as
-  `NonFreeNet`, re-add it with that specific justification; conservatively,
-  leaving `AntiFeatures` unset avoids falsely flagging a fully FOSS,
-  self-hostable build.
+  Open Products Facts lookups are all user-triggered or optional — they
+  do not make any non-free network service a requirement of the app. There is
+  no public hosted service. Leaving `AntiFeatures` unset avoids falsely
+  flagging a fully FOSS, self-hostable build.
 
 ---
 

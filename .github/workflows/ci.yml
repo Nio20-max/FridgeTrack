@@ -42,9 +42,7 @@ jobs:
           node-version: '24'
 
       - name: Check JavaScript syntax
-        run: |
-          node --check web/app.js
-          node --check website/app.js
+        run: node --check web/app.js
 
       - name: Check whitespace and conflict markers
         # Hygiene check against the checkout's working tree (no-op in a clean

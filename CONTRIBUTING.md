@@ -40,8 +40,7 @@ uvicorn app:app --host 127.0.0.1 --port 8790
 
 Die Web-PWA in `web/` ist bewusst **build-frei** (reines HTML/CSS/JS, lokale
 Vendoren für QR-Bibliotheken und Fonts). Kein npm-Build nötig; Syntax mit
-`node --check web/app.js` prüfen. Die statische Landing Page in `website/`
-genauso behandeln (`node --check website/app.js`).
+`node --check web/app.js` prüfen. Es gibt keine öffentliche Website und keinen gehosteten Dienst.
 
 ### Android
 
@@ -59,7 +58,6 @@ Release-Signatur-Material niemals ins Repository legen.
 ```bash
 pytest -q backend/test_api.py
 node --check web/app.js
-node --check website/app.js
 git diff --check
 (cd android && ./gradlew assembleDebug)   # bei Android-Änderungen
 ```
@@ -76,9 +74,10 @@ Push/PR auf `main` automatisch aus.
 3. Tests für neues Verhalten ergänzen (`backend/test_api.py` bzw. Android-Tests).
 4. PR mit ausgefüllter Vorlage öffnen; Beschreibung, Verifizierungsbefehle und
    Ausgabe angeben.
-5. Bei Änderungen an Nutzung, Konfiguration oder Datenschutz:
-   `README.md`, `docs/QUICKSTART.md`, `docs/HOSTED-TIER.md`, `docs/PRIVACY.md`
-   und `CHANGELOG.md` im selben PR aktualisieren.
+5. Bei Änderungen an Nutzung oder Konfiguration:
+   `README.md`, `docs/QUICKSTART.md` und `CHANGELOG.md` im selben PR aktualisieren.
+   FridgeTrack ist ausschließlich selbst gehostet / lokal — es gibt keinen
+   öffentlichen Hosting-Dienst und keine hosted accounts.
 
 ## Lizenzen / Licenses
 

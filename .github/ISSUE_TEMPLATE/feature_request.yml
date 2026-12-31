@@ -16,7 +16,6 @@ body:
       options:
         - Backend / API
         - Web-PWA (web/)
-        - Website (website/)
         - Android-App
         - Dokumentation / Docs
         - Sonstiges / Other

@@ -1,4 +1,4 @@
-"""Configuration helpers for FridgeTrack backend."""
+"""Configuration helpers for the self-hosted FridgeTrack backend (local-only, no public hosted tier)."""
 
 import os
 import re
