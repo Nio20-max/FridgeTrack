@@ -17,6 +17,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       # Never echo these values; GitHub masks registered secrets in logs.
+      FRIDGETRACK_KEYSTORE_BASE64: ${{ secrets.FRIDGETRACK_KEYSTORE_BASE64 }}
       FRIDGETRACK_KEYSTORE_PASSWORD: ${{ secrets.FRIDGETRACK_KEYSTORE_PASSWORD }}
       FRIDGETRACK_KEY_PASSWORD: ${{ secrets.FRIDGETRACK_KEY_PASSWORD }}
       FRIDGETRACK_KEY_ALIAS: ${{ secrets.FRIDGETRACK_KEY_ALIAS }}
