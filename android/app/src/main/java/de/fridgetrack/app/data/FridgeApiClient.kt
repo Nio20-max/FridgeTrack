@@ -1,5 +1,8 @@
 package de.fridgetrack.app.data
 
+import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
 import de.fridgetrack.app.model.InventoryItem
 import de.fridgetrack.app.model.MealPlanEntry
 import de.fridgetrack.app.model.MealType
@@ -962,18 +965,19 @@ class FridgeApiClient(
         var sha256 = ""
         for (i in 0 until assets.length()) {
             val asset = assets.optJSONObject(i) ?: continue
-            val name = asset.optString("name", "")
+            // Exact release asset name only: ignore debug/other .apk assets and
+            // require a valid sha256:<64 hex> digest on the chosen asset.
+            val name = asset.optString("name", "").trim()
+            if (!name.equals(APK_ASSET_NAME, ignoreCase = true)) continue
             val downloadUrl = asset.optString("browser_download_url", "").trim()
-            if (name.endsWith(".apk", ignoreCase = true) && isSafeHttpsApkUrl(downloadUrl)) {
-                apkUrl = downloadUrl
-                val digest = asset.optString("digest", "").trim()
-                if (digest.startsWith("sha256:", ignoreCase = true)) {
-                    sha256 = digest.substring(7).lowercase()
-                }
-                break
-            }
+            if (!isSafeHttpsApkUrl(downloadUrl)) continue
+            val digest = normalizeSha256(asset.optString("digest", "").trim())
+            if (digest == null) continue
+            apkUrl = downloadUrl
+            sha256 = digest
+            break
         }
-        require(apkUrl.isNotBlank()) { "GitHub Release enthält keine APK-Asset" }
+        require(apkUrl.isNotBlank()) { "GitHub Release enthält keine gültige FridgeTrack.apk mit SHA-256-Digest" }
         return AppRelease(
             versionCode = versionCode,
             versionName = versionName,
@@ -987,10 +991,16 @@ class FridgeApiClient(
     private fun isSafeHttpsApkUrl(url: String): Boolean {
         val parsed = runCatching { url.toHttpUrl() }.getOrNull() ?: return false
         if (!parsed.scheme.equals("https", ignoreCase = true)) return false
-        val host = parsed.host.lowercase()
+        return isAllowedApkHost(parsed.host)
+    }
+
+    /** Exact host allowlist; rejects look-alikes like release-assets.githubusercontent.com.evil.com. */
+    private fun isAllowedApkHost(rawHost: String): Boolean {
+        val host = rawHost.trim().lowercase().removePrefix("[").removeSuffix("]").trimEnd('.')
         return host == GITHUB_DOWNLOAD_HOST ||
             host.endsWith(".$GITHUB_DOWNLOAD_HOST") ||
-            host == GITHUB_OBJECTS_HOST
+            host == GITHUB_OBJECTS_HOST ||
+            host == GITHUB_RELEASE_ASSETS_HOST
     }
 
     /** Resolves a relative apk_url (legacy /api/app/latest.apk) against the backend base URL. */
@@ -1000,10 +1010,10 @@ class FridgeApiClient(
         if (trimmed.startsWith("https://", ignoreCase = true)) {
             // Absolute HTTPS URLs (e.g. GitHub release asset downloads) are used as-is,
             // but only from GitHub release hosts to avoid arbitrary redirect targets.
-            val host = runCatching { java.net.URI(trimmed).host }.getOrNull().orEmpty()
-            return if (host.equals(GITHUB_DOWNLOAD_HOST, ignoreCase = true) ||
-                host.endsWith(".$GITHUB_DOWNLOAD_HOST", ignoreCase = true) ||
-                host.equals(GITHUB_OBJECTS_HOST, ignoreCase = true)
+            val parsed = runCatching { trimmed.toHttpUrl() }.getOrNull()
+            return if (parsed != null &&
+                isSafeHttpsApkUrl(trimmed) &&
+                parsed.port == 443
             ) trimmed else ""
         }
         // Plain http:// absolute URLs are never accepted for APK downloads.
@@ -1113,10 +1123,7 @@ class FridgeApiClient(
             parsed.host.equals(origin.host, ignoreCase = true) &&
             parsed.port == origin.port
         ) return true
-        val host = parsed.host.lowercase()
-        return host == GITHUB_DOWNLOAD_HOST ||
-            host.endsWith(".$GITHUB_DOWNLOAD_HOST") ||
-            host == GITHUB_OBJECTS_HOST
+        return parsed.port == 443 && isAllowedApkHost(parsed.host)
     }
 
     /** Extracts a lowercase 64-char hex digest from "sha256:<hex>" or plain hex. */
@@ -1144,8 +1151,50 @@ class FridgeApiClient(
             "https://api.github.com/repos/Nio20-max/FridgeTrack/releases/latest"
         private const val GITHUB_DOWNLOAD_HOST = "github.com"
         private const val GITHUB_OBJECTS_HOST = "objects.githubusercontent.com"
+        // Live GitHub release asset downloads 302 to this host (verified 2026-12-31).
+        private const val GITHUB_RELEASE_ASSETS_HOST = "release-assets.githubusercontent.com"
+        private const val APK_ASSET_NAME = "FridgeTrack.apk"
+        /** Pinned SHA-256 of the installed app's signing certificate (F-Droid / release keystore). */
+        const val PINNED_SIGNING_CERT_SHA256 =
+            "06b6ce388704de349c7c2204c3bec7590b66a86050e40c4c705378392452de31"
         private const val GITHUB_USER_AGENT = "FridgeTrack-Android/1.0"
         private const val MAX_APK_REDIRECTS = 5
+
+        /**
+         * Runtime signing-certificate check before installing an update.
+         *
+         * Uses [PackageManager.getPackageArchiveInfo] with [PackageManager.GET_SIGNING_CERTIFICATES]
+         * on the downloaded APK and compares the SHA-256 of its certificate DER bytes with
+         * [PINNED_SIGNING_CERT_SHA256]. Prevents installing an APK from a different signing
+         * key (e.g. Play/F-Droid builds) which Android would reject as INSTALL_FAILED_UPDATE_INCOMPATIBLE.
+         */
+        fun verifyApkSigningCertificate(context: Context, apkFile: File): Boolean {
+            val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                PackageManager.GET_SIGNING_CERTIFICATES
+            } else {
+                @Suppress("DEPRECATION")
+                PackageManager.GET_SIGNATURES
+            }
+            val info = context.packageManager.getPackageArchiveInfo(apkFile.path, flags) ?: return false
+            val certBytes: List<ByteArray> = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val signingInfo = info.signingInfo ?: return false
+                val certs = if (signingInfo.hasMultipleSigners()) {
+                    signingInfo.apkContentsSigners
+                } else {
+                    signingInfo.signingCertificateHistory
+                }
+                certs?.map { it.toByteArray() }.orEmpty()
+            } else {
+                @Suppress("DEPRECATION")
+                info.signatures?.map { it.toByteArray() }.orEmpty()
+            }
+            if (certBytes.isEmpty()) return false
+            val digest = MessageDigest.getInstance("SHA-256")
+            return certBytes.any { cert ->
+                digest.digest(cert).joinToString("") { "%02x".format(it) }
+                    .equals(PINNED_SIGNING_CERT_SHA256, ignoreCase = true)
+            }
+        }
 
         fun formatAmount(qty: Double, unit: String): String {
             val number = if (qty == qty.toLong().toDouble()) qty.toLong().toString()

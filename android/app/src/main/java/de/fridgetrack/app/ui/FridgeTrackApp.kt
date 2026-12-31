@@ -95,6 +95,20 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import java.io.File
 
+/** Compares dotted numeric version names (e.g. 2.5.1 > 2.5.0) for diagnostic messages. */
+private fun isNewerVersionName(candidate: String, current: String): Boolean {
+    fun parts(v: String) = Regex("\\d+").findAll(v).map { it.value.toIntOrNull() ?: 0 }.toList()
+    val a = parts(candidate)
+    val b = parts(current)
+    if (a.isEmpty() || b.isEmpty()) return false
+    for (i in 0 until maxOf(a.size, b.size)) {
+        val x = a.getOrElse(i) { 0 }
+        val y = b.getOrElse(i) { 0 }
+        if (x != y) return x > y
+    }
+    return false
+}
+
 enum class FridgeTab(
     val route: String,
     val label: String,
@@ -505,17 +519,38 @@ private fun SettingsDialog(
         updateStatus = "Suche nach Updates…"
         availableRelease = null
         scope.launch {
-            val result = apiClient.checkLatestApp(currentSettings.serverUrl, currentSettings.apiToken)
-                .recoverCatching { apiClient.checkLatestAppFromGitHub().getOrThrow() }
+            val backend = apiClient.checkLatestApp(currentSettings.serverUrl, currentSettings.apiToken)
+            val backendError = backend.exceptionOrNull()
+            val result = if (backend.isSuccess) {
+                backend
+            } else {
+                apiClient.checkLatestAppFromGitHub()
+            }
+            val source = if (backendError == null) "Backend" else "GitHub (direkt)"
             result.onSuccess { release ->
                 availableRelease = release
-                updateStatus = if (release.versionCode > BuildConfig.VERSION_CODE) {
-                    "Update verfügbar: v${release.versionName.ifBlank { release.versionCode.toString() }}"
-                } else {
-                    "App ist aktuell"
+                val prefix = "[$source] "
+                updateStatus = when {
+                    release.sha256.isBlank() ->
+                        "${prefix}Kein SHA-256-Prüfwert im Release vorhanden – Installation aus Sicherheitsgründen deaktiviert. Bitte Release mit Asset-Digest veröffentlichen."
+                    release.versionCode > BuildConfig.VERSION_CODE ->
+                        "${prefix}Update verfügbar: v${release.versionName.ifBlank { release.versionCode.toString() }}"
+                    isNewerVersionName(release.versionName, BuildConfig.VERSION_NAME) ->
+                        "${prefix}App ist aktuell (Build ${BuildConfig.VERSION_CODE}), aber v${release.versionName} hat eine höhere Versionsnummer – versionCode wurde vergessen zu erhöhen."
+                    else ->
+                        "${prefix}App ist aktuell"
                 }
             }.onFailure { err ->
-                updateStatus = "Update-Prüfung fehlgeschlagen: ${describeConnectionError(err)}"
+                val detail = describeConnectionError(err)
+                val isRateLimit = "403" in detail || "429" in detail ||
+                    "rate limit" in detail.lowercase()
+                val reason = if (isRateLimit) {
+                    "GitHub-Rate-Limit erreicht (HTTP 403/429) – bitte später erneut versuchen"
+                } else {
+                    detail
+                }
+                val origin = if (backendError == null) "Backend" else "Backend + GitHub (direkt)"
+                updateStatus = "Update-Prüfung fehlgeschlagen ($origin): $reason"
             }
         }
     }
@@ -547,13 +582,20 @@ private fun SettingsDialog(
         updateProgress = 0
         scope.launch {
             apiClient.downloadApk(apkUrl, destFile, release.sha256) { pct -> updateProgress = pct }
-                .onSuccess {
+                .onSuccess { file ->
                     updateProgress = null
+                    // Refuse APKs signed with a different certificate (e.g. F-Droid builds):
+                    // Android would reject the install as INSTALL_FAILED_UPDATE_INCOMPATIBLE.
+                    if (!FridgeApiClient.verifyApkSigningCertificate(context, file)) {
+                        runCatching { file.delete() }
+                        updateStatus = "Signatur stimmt nicht mit der installierten App überein – ggf. aus F-Droid installiert"
+                        return@onSuccess
+                    }
                     updateStatus = "Installation wird gestartet…"
                     val uri = FileProvider.getUriForFile(
                         context,
                         "${context.packageName}.fileprovider",
-                        it
+                        file
                     )
                     val intent = Intent(Intent.ACTION_VIEW).apply {
                         setDataAndType(uri, "application/vnd.android.package-archive")
@@ -660,7 +702,9 @@ private fun SettingsDialog(
                     )
                 }
                 val release = availableRelease
-                if (release != null && release.versionCode > BuildConfig.VERSION_CODE && release.apkUrl.isNotBlank()) {
+                if (release != null && release.versionCode > BuildConfig.VERSION_CODE &&
+                    release.apkUrl.isNotBlank() && release.sha256.isNotBlank()
+                ) {
                     Button(
                         onClick = { downloadAndInstall(release) },
                         colors = ButtonDefaults.buttonColors(containerColor = FridgeColors.TealFresh),

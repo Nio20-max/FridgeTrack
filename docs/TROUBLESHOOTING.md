@@ -175,8 +175,9 @@ aus Sicherheitsgründen abgebrochen – das ist kein Server-Bug.
 - Hash muss zur **exakt ausgelieferten Datei** passen (nicht zu einem älteren Build/
   anderem Asset). Nach Re-Upload oder Rebuild Digest neu berechnen.
 - Prüfen: `curl -s https://api.github.com/repos/Nio20-max/FridgeTrack/releases/latest`
-  → `assets[].digest` und `browser_download_url` (muss von `github.com` oder
-  `objects.githubusercontent.com` kommen).
+  → `assets[].digest` und `browser_download_url` (muss von `github.com`,
+  `objects.githubusercontent.com` oder `release-assets.githubusercontent.com`
+  kommen).
 - Cache: `/api/app/latest` cached GitHub-Antworten 10 Minuten; nach Release-Änderung
   bis zu 10 Minuten warten oder Container neu starten.
 

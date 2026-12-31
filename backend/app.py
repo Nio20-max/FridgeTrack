@@ -306,7 +306,14 @@ GITHUB_USER_AGENT = "FridgeTrack-API/1.0 (+https://github.com/Nio20-max/FridgeTr
 GITHUB_RELEASE_CACHE_TTL_SECONDS = 600.0
 GITHUB_RELEASE_TIMEOUT_SECONDS = 5.0
 LEGACY_LOCAL_APK_URL = "/api/app/latest.apk"
-ALLOWED_GITHUB_APK_HOSTS = {"github.com", "objects.githubusercontent.com"}
+ALLOWED_GITHUB_APK_HOSTS = {
+    "github.com",
+    "objects.githubusercontent.com",
+    # GitHub release asset downloads 302 here (verified live 2026-12-31).
+    "release-assets.githubusercontent.com",
+}
+APK_ASSET_NAME = "fridgetrack.apk"
+SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
 
 DEFAULT_APP_METADATA: dict[str, Any] = {
     "version_code": 6,
@@ -354,31 +361,38 @@ def _parse_github_release(payload: Any) -> dict[str, Any] | None:
         return None
     assets = payload.get("assets")
     apk_url = ""
+    sha256 = ""
     if isinstance(assets, list):
         for asset in assets:
             if not isinstance(asset, dict):
                 continue
-            asset_name = str(asset.get("name") or "")
+            # Exact release asset name only: never pick a debug/signed/unaligned APK
+            # that happens to be listed before FridgeTrack.apk.
+            if str(asset.get("name") or "").strip().lower() != APK_ASSET_NAME:
+                continue
             download_url = str(asset.get("browser_download_url") or "")
-            if asset_name.lower().endswith(".apk") and _is_allowed_apk_url(download_url):
-                apk_url = download_url
-                break
-    if not apk_url:
+            if not _is_allowed_apk_url(download_url):
+                continue
+            # GitHub exposes a digest as "sha256:<64 hex>"; require a valid one so
+            # the Android client can verify the downloaded APK before installing.
+            digest = str(asset.get("digest") or "").strip()
+            if not digest.lower().startswith("sha256:"):
+                continue
+            digest_hex = digest.split(":", 1)[1].strip().lower()
+            if not SHA256_HEX_RE.fullmatch(digest_hex):
+                continue
+            apk_url = download_url
+            sha256 = digest_hex
+            break
+    if not apk_url or not sha256:
         return None
-    result: dict[str, Any] = {
+    return {
         "version_code": _version_code_from_release(tag, title),
         "version_name": version_name,
         "apk_url": apk_url,
         "changelog": str(payload.get("body") or "").strip(),
+        "sha256": sha256,
     }
-    # GitHub release assets may expose a sha256 digest in the form "sha256:<hex>".
-    for asset in assets or []:
-        if isinstance(asset, dict) and asset.get("browser_download_url") == apk_url:
-            digest = str(asset.get("digest") or "").strip()
-            if digest.lower().startswith("sha256:") and len(digest) == 71:
-                result["sha256"] = digest.split(":", 1)[1].lower()
-            break
-    return result
 
 
 def _fetch_github_latest_release() -> dict[str, Any] | None:
@@ -432,7 +446,10 @@ def _is_allowed_apk_url(url: str) -> bool:
     host = parsed.hostname.lower()
     if host.endswith("."):
         host = host[:-1]
-    # Align with Android: github.com / *.github.com, and exact objects.githubusercontent.com
+    # Align with Android: github.com / *.github.com plus exact
+    # objects.githubusercontent.com and release-assets.githubusercontent.com.
+    # Exact host matching rejects look-alikes like
+    # release-assets.githubusercontent.com.evil.com.
     return host in ALLOWED_GITHUB_APK_HOSTS or host.endswith(".github.com")
 
 

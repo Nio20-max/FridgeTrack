@@ -1446,6 +1446,83 @@ def test_parse_github_release_strips_version_code_suffix_from_version_name():
     assert parsed["sha256"] == "b" * 64
 
 
+def test_apk_url_allowlist_live_redirect_host_and_lookalikes():
+    # Live redirect chain (verified via curl -sIL on 2026-12-31):
+    # github.com/.../releases/download/v2.5.0-6/FridgeTrack.apk
+    #   -> 302 https://release-assets.githubusercontent.com/github-production-release-asset/...
+    original = "https://github.com/Nio20-max/FridgeTrack/releases/download/v2.5.0-6/FridgeTrack.apk"
+    redirect = (
+        "https://release-assets.githubusercontent.com/github-production-release-asset/"
+        "1517810772/33cbf7b6-b82e-4af7-b3fb-007a14aff19c?sp=r&sv=2018-11-09"
+    )
+    assert app_module._is_allowed_apk_url(original)
+    assert app_module._is_allowed_apk_url(redirect)
+    assert app_module._is_allowed_apk_url(
+        "https://objects.githubusercontent.com/github-production-release-asset/123"
+    )
+    assert app_module._is_allowed_apk_url("/api/app/latest.apk")
+
+    for bad in (
+        "https://release-assets.githubusercontent.com.evil.com/github-production-release-asset/1",
+        "https://evil-release-assets.githubusercontent.com/github-production-release-asset/1",
+        "https://release-assets.githubusercontent.com@evil.com/FridgeTrack.apk",
+        "https://objects.githubusercontent.com.evil.com/FridgeTrack.apk",
+        "https://github.com.evil.com/Nio20-max/FridgeTrack/releases/download/v2.5.0-6/FridgeTrack.apk",
+        "http://github.com/Nio20-max/FridgeTrack/releases/download/v2.5.0-6/FridgeTrack.apk",
+        "http://release-assets.githubusercontent.com/github-production-release-asset/1",
+        "https://release-assets.githubusercontent.com:8443/github-production-release-asset/1",
+        "https://evil.example/FridgeTrack.apk",
+        "ftp://github.com/FridgeTrack.apk",
+    ):
+        assert not app_module._is_allowed_apk_url(bad), bad
+
+
+def test_parse_github_release_exact_asset_name_and_required_sha256():
+    digest = "sha256:" + "c" * 64
+    payload = {
+        "tag_name": "v2.5.0-6",
+        "name": "FridgeTrack 2.5.0",
+        "body": "- Fix",
+        "assets": [
+            {
+                "name": "FridgeTrack-debug.apk",
+                "browser_download_url": "https://github.com/Nio20-max/FridgeTrack/releases/download/v2.5.0-6/FridgeTrack-debug.apk",
+                "digest": "sha256:" + "d" * 64,
+            },
+            {
+                "name": "FridgeTrack.apk",
+                "browser_download_url": "https://github.com/Nio20-max/FridgeTrack/releases/download/v2.5.0-6/FridgeTrack.apk",
+                "digest": digest,
+            },
+        ],
+    }
+    parsed = app_module._parse_github_release(payload)
+    assert parsed is not None
+    assert parsed["apk_url"].endswith("/FridgeTrack.apk")
+    assert not parsed["apk_url"].endswith("debug.apk")
+    assert parsed["sha256"] == "c" * 64
+    assert parsed["version_code"] == 6
+
+    # Case-insensitive exact name is accepted
+    case_payload = json.loads(json.dumps(payload))
+    case_payload["assets"][1]["name"] = "fridgetrack.APK"
+    assert app_module._parse_github_release(case_payload)["sha256"] == "c" * 64
+
+    # Missing / malformed digest on the exact asset fails closed (no update metadata)
+    for bad_digest in (None, "", "sha256:short", "sha256:" + "z" * 64, "md5:" + "a" * 32):
+        no_digest = json.loads(json.dumps(payload))
+        if bad_digest is None:
+            no_digest["assets"][1].pop("digest")
+        else:
+            no_digest["assets"][1]["digest"] = bad_digest
+        assert app_module._parse_github_release(no_digest) is None, bad_digest
+
+    # Only a debug APK (no exact FridgeTrack.apk) -> no release
+    debug_only = json.loads(json.dumps(payload))
+    debug_only["assets"] = [debug_only["assets"][0]]
+    assert app_module._parse_github_release(debug_only) is None
+
+
 def test_app_latest_github_release_without_apk_falls_back(client: TestClient, monkeypatch):
     monkeypatch.setattr(app_module, "_github_release_cache", None)
     payload = {

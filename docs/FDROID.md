@@ -10,7 +10,7 @@ It describes the exact steps to publish **version 2.5.0 / versionCode 6** from
 | --- | --- |
 | `android/app/build.gradle.kts` | `applicationId = de.fridgetrack.app`, `versionCode = 6`, `versionName = "2.5.0"`, `minSdk = 26`, `targetSdk = 35` |
 | Release signing | `signingConfigs.release` reads `FRIDGETRACK_KEYSTORE`, `FRIDGETRACK_KEYSTORE_PASSWORD`, `FRIDGETRACK_KEY_ALIAS` (default `fridgetrack`), `FRIDGETRACK_KEY_PASSWORD`; v2 + v3 signing enabled, v1 disabled |
-| `.github/workflows/release.yml` | Present: triggers on `v*` tags only, decodes `FRIDGETRACK_KEYSTORE_BASE64`, runs `./gradlew assembleRelease`, verifies signature with `apksigner`, publishes signed `FridgeTrack.apk` + `sha256sums.txt` via `gh release create`. Note: GitHub computes `assets[].digest` automatically for the uploaded APK. |
+| `.github/workflows/release.yml` | Present: triggers on `v*` tags only, validates the tag against Gradle `versionName`/`versionCode`, decodes `FRIDGETRACK_KEYSTORE_BASE64`, runs `./gradlew assembleRelease`, verifies v2/v3 signatures + pinned certificate with `apksigner`, publishes signed `FridgeTrack.apk` + `sha256sums.txt` via `gh release create`, and asserts the published APK `assets[].digest` matches the built file. |
 | Git tag / release commit | **Published:** tag `v2.5.0-6` at commit `76db903ac73757a4d6cf4dfb4aeed1a442936192` |
 | Published APK | `FridgeTrack.apk` from GitHub Release `v2.5.0-6`, 44,072,775 B, SHA-256 `9c32f64ecab5dafbce197891309e111243106c3ef676d4a42fa3b4026a18bca2` |
 | Signing certificate | SHA-256 `06b6ce388704de349c7c2204c3bec7590b66a86050e40c4c705378392452de31` (already in `AllowedAPKSigningKeys` in `metadata/de.fridgetrack.app.yml`) |
@@ -46,10 +46,11 @@ Required GitHub repository secrets (never echo them):
 `FRIDGETRACK_KEY_PASSWORD`, and `FRIDGETRACK_KEY_ALIAS`
 (default `fridgetrack` in `build.gradle.kts` if unset).
 
-The `sha256sums.txt` asset satisfies the app's in-app updater requirement
-for a SHA-256 digest (see `docs/TROUBLESHOOTING.md`,
-"Kein SHA-256-Prüfwert im Release vorhanden"); GitHub also sets
-`assets[].digest` to `sha256:<hex>` for the uploaded APK.
+`sha256sums.txt` does **not** satisfy the app's in-app updater requirement —
+the updater reads `assets[].digest` on the `FridgeTrack.apk` asset (see
+`docs/TROUBLESHOOTING.md`, "Kein SHA-256-Prüfwert im Release vorhanden").
+GitHub sets `assets[].digest` to `sha256:<hex>` automatically for the uploaded
+APK, and the workflow now asserts that it matches the built `FridgeTrack.apk`.
 
 Verify the in-app updater contract after the run:
 

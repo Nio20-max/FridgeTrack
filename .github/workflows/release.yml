@@ -82,6 +82,28 @@ jobs:
           "$sdkmanager" --sdk_root="$sdk_root" \
             'platform-tools' 'platforms;android-35' 'build-tools;35.0.0'
 
+      - name: Validate tag against Gradle version
+        shell: bash
+        run: |
+          set -euo pipefail
+          gradle_file=android/app/build.gradle.kts
+          version_code="$(sed -nE 's/^[[:space:]]*versionCode[[:space:]]*=[[:space:]]*([0-9]+)[[:space:]]*$/\1/p' "$gradle_file")"
+          version_name="$(sed -nE 's/^[[:space:]]*versionName[[:space:]]*=[[:space:]]*"([^"]+)"[[:space:]]*$/\1/p' "$gradle_file")"
+          if [ -z "$version_code" ] || [ -z "$version_name" ]; then
+            echo "::error::Could not parse versionCode/versionName from $gradle_file"
+            exit 1
+          fi
+          expected="v${version_name}-${version_code}"
+          if [[ ! "$expected" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-[0-9]+$ ]]; then
+            echo "::error::Gradle version '$version_name'/'$version_code' does not produce a valid release tag"
+            exit 1
+          fi
+          if [ "${GITHUB_REF_NAME:?GITHUB_REF_NAME not set}" != "$expected" ]; then
+            echo "::error::Tag '$GITHUB_REF_NAME' does not match Gradle version '$expected' (versionName=$version_name, versionCode=$version_code)"
+            exit 1
+          fi
+          echo "Validated tag '$GITHUB_REF_NAME' against $gradle_file (versionName=$version_name, versionCode=$version_code)."
+
       - name: Build signed release APK
         working-directory: android
         shell: bash
@@ -95,18 +117,36 @@ jobs:
           cp android/app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/release/FridgeTrack.apk"
           (cd "$RUNNER_TEMP/release" && sha256sum FridgeTrack.apk > sha256sums.txt)
           cat "$RUNNER_TEMP/release/sha256sums.txt"
+          expected="$(cd "$RUNNER_TEMP/release" && sha256sum FridgeTrack.apk | awk '{print $1}')"
+          recorded="$(awk '{print $1}' "$RUNNER_TEMP/release/sha256sums.txt")"
+          if [ "$recorded" != "$expected" ]; then
+            echo "::error::sha256sums.txt digest '$recorded' does not match FridgeTrack.apk digest '$expected'"
+            exit 1
+          fi
+          echo "APK_SHA256=$expected" >> "$GITHUB_ENV"
 
       - name: Verify APK signature
         shell: bash
         run: |
           set -euo pipefail
           apksigner="${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools/35.0.0/apksigner"
-          if [ -x "$apksigner" ]; then
-            "$apksigner" verify --verbose --print-certs "$RUNNER_TEMP/release/FridgeTrack.apk" \
-              | grep -E '^Verifies|^Verified using|Signer #1 certificate SHA-256 digest'
-          else
-            echo "apksigner not found at $apksigner; relying on Gradle v2/v3 signing configuration."
+          if [ ! -x "$apksigner" ]; then
+            echo "::error::apksigner not found at $apksigner"
+            exit 1
           fi
+          apk="$RUNNER_TEMP/release/FridgeTrack.apk"
+          output="$("$apksigner" verify --verbose --print-certs --min-sdk-version 26 "$apk")"
+          printf '%s\n' "$output" | grep -E '^Verifies|^Verified using|Signer #1 certificate SHA-256 digest'
+          printf '%s\n' "$output" | grep -q '^Verifies'
+          printf '%s\n' "$output" | grep -q 'Verified using v2 scheme (APK Signature Scheme v2): true'
+          printf '%s\n' "$output" | grep -q 'Verified using v3 scheme (APK Signature Scheme v3): true'
+          digest="$(printf '%s\n' "$output" | sed -nE 's/^Signer #1 certificate SHA-256 digest: ([0-9a-fA-F]{64})$/\1/p')"
+          expected="06b6ce388704de349c7c2204c3bec7590b66a86050e40c4c705378392452de31"
+          if [ "${digest,,}" != "$expected" ]; then
+            echo "::error::Signing certificate SHA-256 digest '$digest' does not match pinned '$expected'"
+            exit 1
+          fi
+          echo "Verified v2/v3 signatures and pinned signing certificate $expected."
 
       - name: Create GitHub Release with signed APK and digest
         env:
@@ -120,3 +160,44 @@ jobs:
             --generate-notes \
             "$RUNNER_TEMP/release/FridgeTrack.apk" \
             "$RUNNER_TEMP/release/sha256sums.txt"
+
+          # Fail closed if the published release does not satisfy the in-app updater contract.
+          expected_apk_digest="sha256:${APK_SHA256:?APK_SHA256 not set}"
+          for attempt in $(seq 1 30); do
+            assets="$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${RELEASE_TAG}" \
+              --jq '.assets[] | {name, digest, browser_download_url}')" || {
+              echo "::warning::Release assets not yet visible (attempt $attempt/30); retrying..."
+              sleep 2
+              continue
+            }
+            if [ -n "$assets" ] && printf '%s\n' "$assets" | grep -q '"name": "sha256sums.txt"'; then
+              break
+            fi
+            echo "::warning::Release assets incomplete (attempt $attempt/30); retrying..."
+            sleep 2
+          done
+
+          if [ -z "${assets:-}" ]; then
+            echo "::error::Could not fetch release assets via gh api after 30 attempts"
+            exit 1
+          fi
+
+          python3 - "$assets" "$expected_apk_digest" <<'PY'
+          import json, sys
+          from urllib.parse import urlparse
+
+          raw, expected_digest = sys.argv[1], sys.argv[2]
+          assets = [json.loads(line) for line in raw.splitlines() if line.strip()]
+          apks = [a for a in assets if str(a.get("name", "")).lower().endswith(".apk")]
+          if len(apks) != 1 or apks[0].get("name") != "FridgeTrack.apk":
+              sys.exit(f"::error::Expected exactly one APK asset named FridgeTrack.apk, got {[a.get('name') for a in apks]}")
+          apk = apks[0]
+          if apk.get("digest") != expected_digest:
+              sys.exit(f"::error::APK asset digest {apk.get('digest')!r} != {expected_digest!r}")
+          url = urlparse(apk.get("browser_download_url") or "")
+          if url.scheme != "https" or url.hostname != "github.com":
+              sys.exit(f"::error::APK browser_download_url must be HTTPS on github.com, got {apk.get('browser_download_url')!r}")
+          if not any(a.get("name") == "sha256sums.txt" for a in assets):
+              sys.exit("::error::Missing sha256sums.txt release asset")
+          print("Verified published release assets: one FridgeTrack.apk with matching digest and HTTPS github.com URL, plus sha256sums.txt.")
+          PY

@@ -172,10 +172,13 @@ Environment variables: `FRIDGETRACK_KEYSTORE`, `FRIDGETRACK_KEYSTORE_PASSWORD`,
 Release builds fail if the keystore or passwords are missing — they never silently
 produce an unsigned APK.
 
-The `.github/workflows/release.yml` workflow (tag push `v*` or manual dispatch)
-builds the signed APK and publishes `FridgeTrack.apk` plus `sha256sums.txt` as
-GitHub Release assets. GitHub computes the `sha256:` asset digest that the
-Android in-app updater verifies. Configure these **repository secrets** first:
+The `.github/workflows/release.yml` workflow (tag push `v*`) enforces the
+`v<versionName>-<versionCode>` tag format, verifies v2/v3 signatures against the
+pinned certificate, builds the signed APK and publishes `FridgeTrack.apk` plus
+`sha256sums.txt` as GitHub Release assets, then verifies that the published APK
+asset carries the matching `sha256:` digest. The Android in-app updater reads
+`assets[].digest` on `FridgeTrack.apk` — **not** `sha256sums.txt` (that file is
+provided only as a human-readable checksum). Configure these **repository secrets** first:
 
 | Secret | Value |
 | --- | --- |
