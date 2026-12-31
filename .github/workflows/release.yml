@@ -20,7 +20,7 @@ jobs:
       FRIDGETRACK_KEYSTORE_BASE64: ${{ secrets.FRIDGETRACK_KEYSTORE_BASE64 }}
       FRIDGETRACK_KEYSTORE_PASSWORD: ${{ secrets.FRIDGETRACK_KEYSTORE_PASSWORD }}
       FRIDGETRACK_KEY_PASSWORD: ${{ secrets.FRIDGETRACK_KEY_PASSWORD }}
-      FRIDGETRACK_KEY_ALIAS: ${{ secrets.FRIDGETRACK_KEY_ALIAS }}
+      FRIDGETRACK_KEY_ALIAS: fridgetrack  # non-secret alias of the release key
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
