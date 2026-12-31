@@ -56,6 +56,32 @@ jobs:
           keytool -list -keystore "$keystore" -storepass "$FRIDGETRACK_KEYSTORE_PASSWORD" > /dev/null
           echo "Keystore decoded and validated."
 
+      - name: Set up Android SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:?ANDROID_HOME/ANDROID_SDK_ROOT not set}}"
+          # ubuntu-latest ships cmdline-tools under 'latest' or a versioned dir.
+          # Avoid android-actions/setup-android: it installs the removed 'tools' package.
+          sdkmanager=""
+          for candidate in "$sdk_root"/cmdline-tools/latest/bin/sdkmanager "$sdk_root"/cmdline-tools/*/bin/sdkmanager; do
+            if [ -x "$candidate" ]; then
+              sdkmanager="$candidate"
+              break
+            fi
+          done
+          if [ -z "$sdkmanager" ]; then
+            echo "::error::sdkmanager not found under $sdk_root/cmdline-tools"
+            exit 1
+          fi
+          echo "Using sdkmanager: $sdkmanager"
+          # 'yes' may exit with SIGPIPE (141) once license prompts are done.
+          set +o pipefail
+          yes | "$sdkmanager" --sdk_root="$sdk_root" --licenses > /dev/null 2>&1 || true
+          set -o pipefail
+          "$sdkmanager" --sdk_root="$sdk_root" \
+            'platform-tools' 'platforms;android-35' 'build-tools;35.0.0'
+
       - name: Build signed release APK
         working-directory: android
         shell: bash

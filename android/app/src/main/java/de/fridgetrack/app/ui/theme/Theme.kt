@@ -29,7 +29,7 @@ object FridgeColors {
     private val CardBorderLight = Color(0xFFE7E5E0)
     private val InkPrimaryLight = Color(0xFF1C1917)
     private val InkSecondaryLight = Color(0xFF57534E)
-    private val InkMutedLight = Color(0xFF8C8781)
+    private val InkMutedLight = Color(0xFF57534E)
 
     private val TealFreshLight = Color(0xFF0F766E)
     private val TealFreshContainerLight = Color(0xFFD9F2EE)

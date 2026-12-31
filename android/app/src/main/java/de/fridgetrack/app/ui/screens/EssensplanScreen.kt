@@ -11,8 +11,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -49,6 +51,7 @@ import androidx.compose.ui.unit.dp
 import de.fridgetrack.app.model.MealPlanEntry
 import de.fridgetrack.app.model.MealType
 import de.fridgetrack.app.model.Recipe
+import de.fridgetrack.app.ui.components.ConfirmDialog
 import de.fridgetrack.app.ui.components.EditorialCard
 import de.fridgetrack.app.ui.components.EmptyStateCard
 import de.fridgetrack.app.ui.theme.FridgeColors
@@ -69,6 +72,7 @@ fun EssensplanScreen(
 ) {
     var weekOffset by remember { mutableStateOf(0) }
     var showPlanDialog by remember { mutableStateOf<LocalDate?>(null) }
+    var pendingDeleteEntry by remember { mutableStateOf<MealPlanEntry?>(null) }
 
     val today = LocalDate.now()
     val monday = today.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY)).plusWeeks(weekOffset.toLong())
@@ -161,9 +165,22 @@ fun EssensplanScreen(
                 date = day,
                 entries = entries,
                 onAddMeal = { showPlanDialog = day },
-                onDeleteEntry = onDeleteEntry
+                onRequestDeleteEntry = { pendingDeleteEntry = it }
             )
         }
+    }
+
+    val deleteEntry = pendingDeleteEntry
+    if (deleteEntry != null) {
+        ConfirmDialog(
+            title = "Mahlzeit löschen?",
+            message = "„${deleteEntry.title}“ (${deleteEntry.mealType.label}) wird aus dem Essensplan entfernt.",
+            onConfirm = {
+                onDeleteEntry(deleteEntry.id)
+                pendingDeleteEntry = null
+            },
+            onDismiss = { pendingDeleteEntry = null }
+        )
     }
 
     val dialogDate = showPlanDialog
@@ -186,7 +203,7 @@ private fun DayCard(
     date: LocalDate,
     entries: List<MealPlanEntry>,
     onAddMeal: () -> Unit,
-    onDeleteEntry: (String) -> Unit
+    onRequestDeleteEntry: (MealPlanEntry) -> Unit
 ) {
     val today = LocalDate.now()
     val isToday = date == today
@@ -295,8 +312,8 @@ private fun DayCard(
                                 }
                             }
                             IconButton(
-                                onClick = { onDeleteEntry(entry.id) },
-                                modifier = Modifier.size(32.dp)
+                                onClick = { onRequestDeleteEntry(entry) },
+                                modifier = Modifier.size(48.dp)
                             ) {
                                 Icon(
                                     Icons.Default.DeleteOutline,
@@ -339,7 +356,12 @@ private fun PlanMealDialog(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text("Datum wählen", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
                     availableDates.forEach { d ->
                         FilterChip(
                             selected = selectedDate == d,

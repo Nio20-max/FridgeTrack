@@ -5,30 +5,39 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.CloudOff
+import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Kitchen
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.ReceiptLong
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.RestaurantMenu
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.ShoppingCart
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -57,7 +66,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.foundation.layout.size
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import de.fridgetrack.app.R
@@ -72,9 +80,9 @@ import de.fridgetrack.app.BuildConfig
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import de.fridgetrack.app.data.FridgeApiClient
 import de.fridgetrack.app.data.FridgeRepository
+import de.fridgetrack.app.data.describeConnectionError
 import de.fridgetrack.app.model.ConnectionMode
 import de.fridgetrack.app.model.ThemeMode
-import de.fridgetrack.app.ui.components.ServerSettingsDialog
 import de.fridgetrack.app.ui.screens.AusgabenScreen
 import de.fridgetrack.app.ui.screens.EinkaufScreen
 import de.fridgetrack.app.ui.screens.EssensplanScreen
@@ -114,6 +122,7 @@ fun FridgeTrackApp(
     val currentRoute = navBackStackEntry?.destination?.route ?: FridgeTab.KUEHLSCHRANK.route
     val snackbarHostState = remember { androidx.compose.material3.SnackbarHostState() }
     var showSettingsDialog by remember { mutableStateOf(false) }
+    var onboardingDismissed by remember { mutableStateOf(false) }
     val apiClient = remember { FridgeApiClient() }
     val needsLogin = state.authRequired &&
         (state.settings.apiToken.isBlank() || state.sessionExpired)
@@ -148,14 +157,57 @@ fun FridgeTrackApp(
                     )
                 },
                 actions = {
-                    if (state.connectionMode == ConnectionMode.OFFLINE) {
-                        TextButton(onClick = { showSettingsDialog = true }) {
-                            Text(
-                                text = "Offline",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = FridgeColors.AmberSoonOnContainer
+                    when (state.connectionMode) {
+                        ConnectionMode.CHECKING -> {
+                            AssistChip(
+                                onClick = { showSettingsDialog = true },
+                                label = {
+                                    Text(
+                                        text = "Verbinde…",
+                                        style = MaterialTheme.typography.labelSmall
+                                    )
+                                },
+                                leadingIcon = {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(14.dp),
+                                        strokeWidth = 2.dp,
+                                        color = FridgeColors.TealFresh
+                                    )
+                                },
+                                colors = AssistChipDefaults.assistChipColors(
+                                    containerColor = FridgeColors.TealFreshContainer,
+                                    labelColor = FridgeColors.TealFreshOnContainer
+                                )
                             )
                         }
+                        ConnectionMode.OFFLINE -> {
+                            val serverConfigured = state.settings.serverConfigured
+                            AssistChip(
+                                onClick = {
+                                    if (serverConfigured) repo.refreshConnection()
+                                    else showSettingsDialog = true
+                                },
+                                label = {
+                                    Text(
+                                        text = if (serverConfigured) "Server nicht erreichbar" else "Offline – Server einrichten",
+                                        style = MaterialTheme.typography.labelSmall
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = if (serverConfigured) Icons.Default.Refresh else Icons.Default.CloudOff,
+                                        contentDescription = if (serverConfigured) "Erneut verbinden" else null,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                },
+                                colors = AssistChipDefaults.assistChipColors(
+                                    containerColor = FridgeColors.AmberSoonContainer,
+                                    labelColor = FridgeColors.AmberSoonOnContainer,
+                                    leadingIconContentColor = FridgeColors.AmberSoonOnContainer
+                                )
+                            )
+                        }
+                        ConnectionMode.LIVE -> Unit
                     }
                     IconButton(onClick = { showSettingsDialog = true }) {
                         Icon(
@@ -224,32 +276,26 @@ fun FridgeTrackApp(
         }
     ) { innerPadding ->
         Column(modifier = Modifier.padding(innerPadding).fillMaxSize()) {
-            if (!state.settings.serverConfigured && state.connectionMode == ConnectionMode.OFFLINE) {
-                Card(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
-                    shape = androidx.compose.foundation.shape.RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = FridgeColors.TealFreshContainer)
-                ) {
-                    Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)
+            if (state.pendingOfflineOps > 0) {
+                Surface(color = FridgeColors.AmberSoonContainer, modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = stringResource(R.string.onboarding_server_title),
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = FridgeColors.TealFreshOnContainer
+                            text = stringResource(
+                                R.string.offline_pending_ops,
+                                state.pendingOfflineOps
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = FridgeColors.AmberSoonOnContainer,
+                            modifier = Modifier.weight(1f)
                         )
-                        Text(
-                            text = stringResource(R.string.onboarding_server_body),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = FridgeColors.TealFreshOnContainer
-                        )
-                        Button(
-                            onClick = { showSettingsDialog = true },
-                            colors = ButtonDefaults.buttonColors(containerColor = FridgeColors.TealFresh)
-                        ) {
-                            Text(stringResource(R.string.onboarding_server_action))
+                        if (state.connectionMode == ConnectionMode.OFFLINE && state.settings.serverConfigured) {
+                            TextButton(onClick = { repo.refreshConnection() }) {
+                                Text("Erneut synchronisieren", color = FridgeColors.AmberSoonOnContainer)
+                            }
                         }
                     }
                 }
@@ -360,6 +406,7 @@ fun FridgeTrackApp(
 
     if (showSettingsDialog) {
         SettingsDialog(
+            repository = repo,
             currentSettings = state.settings,
             connectionMode = state.connectionMode,
             themeMode = themeMode,
@@ -368,12 +415,75 @@ fun FridgeTrackApp(
             onSave = repo::updateSettings
         )
     }
+
+    val showOnboarding = !state.settings.serverConfigured &&
+        state.connectionMode == ConnectionMode.OFFLINE &&
+        currentRoute == FridgeTab.KUEHLSCHRANK.route &&
+        !onboardingDismissed &&
+        !showSettingsDialog
+
+    if (showOnboarding) {
+        AlertDialog(
+            onDismissRequest = { onboardingDismissed = true },
+            icon = {
+                Icon(
+                    imageVector = Icons.Default.Dns,
+                    contentDescription = null,
+                    tint = FridgeColors.TealFresh
+                )
+            },
+            title = {
+                Text(
+                    text = stringResource(R.string.onboarding_server_title),
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = stringResource(R.string.onboarding_server_setup_prompt),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = stringResource(R.string.onboarding_server_body),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = stringResource(R.string.onboarding_server_note),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = FridgeColors.TealFresh
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onboardingDismissed = true
+                        showSettingsDialog = true
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = FridgeColors.TealFresh),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(stringResource(R.string.onboarding_server_action))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { onboardingDismissed = true }) {
+                    Text(stringResource(R.string.onboarding_server_later_warning))
+                }
+            }
+        )
+    }
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SettingsDialog(
+    repository: FridgeRepository,
     currentSettings: de.fridgetrack.app.model.AppSettings,
     connectionMode: ConnectionMode,
     themeMode: ThemeMode,
@@ -405,7 +515,7 @@ private fun SettingsDialog(
                     "App ist aktuell"
                 }
             }.onFailure { err ->
-                updateStatus = "Update-Prüfung fehlgeschlagen: ${err.message ?: "Unbekannter Fehler"}"
+                updateStatus = "Update-Prüfung fehlgeschlagen: ${describeConnectionError(err)}"
             }
         }
     }
@@ -454,7 +564,7 @@ private fun SettingsDialog(
                 }
                 .onFailure { err ->
                     updateProgress = null
-                    updateStatus = "Download fehlgeschlagen: ${err.message ?: "Unbekannter Fehler"}"
+                    updateStatus = "Download fehlgeschlagen: ${describeConnectionError(err)}"
                 }
         }
     }
@@ -475,16 +585,35 @@ private fun SettingsDialog(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp)
             ) {
-                Text(
-                    text = when (connectionMode) {
-                        ConnectionMode.LIVE -> "Status: Mit Backend verbunden"
-                        ConnectionMode.CHECKING -> "Status: Verbindung wird geprüft…"
-                        ConnectionMode.OFFLINE -> "Status: Offline (Server nicht erreichbar)"
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = when (connectionMode) {
+                            ConnectionMode.LIVE -> "Status: Mit Backend verbunden"
+                            ConnectionMode.CHECKING -> "Status: Verbindung wird geprüft…"
+                            ConnectionMode.OFFLINE -> if (currentSettings.serverConfigured) {
+                                "Status: Server nicht erreichbar"
+                            } else {
+                                "Status: Offline – Server einrichten"
+                            }
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (connectionMode == ConnectionMode.OFFLINE) {
+                        TextButton(onClick = { repository.refreshConnection() }) {
+                            Text("Erneut verbinden", style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                }
+                ServerSettingsFields(
+                    repository = repository,
+                    currentSettings = currentSettings,
+                    onSave = onSave
                 )
-                ServerSettingsFields(currentSettings = currentSettings, onSave = onSave)
 
                 HorizontalDivider(color = FridgeColors.CardBorder)
                 Text(
@@ -558,6 +687,7 @@ private fun SettingsDialog(
 
 @Composable
 private fun ServerSettingsFields(
+    repository: FridgeRepository,
     currentSettings: de.fridgetrack.app.model.AppSettings,
     onSave: (de.fridgetrack.app.model.AppSettings) -> Unit
 ) {
@@ -567,10 +697,8 @@ private fun ServerSettingsFields(
         mutableStateOf(currentSettings.allowLanCleartext)
     }
     var testing by remember { mutableStateOf(false) }
-    var testResult by remember { mutableStateOf<String?>(null) }
-    val context = LocalContext.current
+    var testResult by remember { mutableStateOf<de.fridgetrack.app.data.ConnectionProbeResult?>(null) }
     val scope = rememberCoroutineScope()
-    val probeClient = remember(allowLanCleartext) { FridgeApiClient(allowLanCleartext) }
 
     fun saveAndTest() {
         if (testing) return
@@ -580,7 +708,9 @@ private fun ServerSettingsFields(
             (parsed.scheme != "http" && parsed.scheme != "https") ||
             parsed.host.isBlank()
         ) {
-            testResult = "❌ " + context.getString(R.string.settings_test_invalid_url)
+            testResult = de.fridgetrack.app.data.ConnectionProbeResult(
+                de.fridgetrack.app.data.ConnectionProbeStatus.INVALID_URL
+            )
             return
         }
         val nextSettings = currentSettings.copy(
@@ -591,18 +721,16 @@ private fun ServerSettingsFields(
         )
         onSave(nextSettings)
         testing = true
-        testResult = context.getString(R.string.settings_testing)
+        testResult = null
         scope.launch {
-            val result = probeClient.get(url, apiToken.trim(), "/api/health")
+            // Explicit connection probe via the repository's auth-config + health check.
+            val result = repository.probeConnection(nextSettings)
             testing = false
-            testResult = result.fold(
-                onSuccess = { "✓ " + context.getString(R.string.settings_test_success, url) },
-                onFailure = { err -> "❌ " + describeConnectionError(context, err, allowLanCleartext, url) }
-            )
+            testResult = result
         }
     }
 
-    Column(verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         androidx.compose.material3.OutlinedTextField(
             value = serverUrl,
             onValueChange = { serverUrl = it },
@@ -643,14 +771,14 @@ private fun ServerSettingsFields(
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Button(
                 onClick = { saveAndTest() },
                 enabled = !testing,
                 colors = ButtonDefaults.buttonColors(containerColor = FridgeColors.TealFresh)
             ) {
-                Text(stringResource(R.string.settings_testing).takeIf { testing } ?: "Speichern & Testen")
+                Text("Speichern & Testen")
             }
             if (testing) {
                 CircularProgressIndicator(
@@ -660,54 +788,30 @@ private fun ServerSettingsFields(
                 )
             }
         }
-        val result = testResult
-        if (result != null) {
+        if (testing) {
+            LinearProgressIndicator(
+                modifier = Modifier.fillMaxWidth(),
+                color = FridgeColors.TealFresh
+            )
             Text(
-                text = result,
+                text = stringResource(R.string.settings_testing),
                 style = MaterialTheme.typography.bodySmall,
-                color = if (testing || result.startsWith("✓")) {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                } else {
-                    MaterialTheme.colorScheme.error
-                }
+                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
-    }
-}
-
-private fun describeConnectionError(
-    context: android.content.Context,
-    error: Throwable,
-    allowLanCleartext: Boolean,
-    url: String
-): String {
-    val message = error.message.orEmpty()
-    return when {
-        message.startsWith("HTTP 401") -> context.getString(R.string.settings_test_unauthorized)
-        message.contains("Klartext", ignoreCase = true) ||
-            message.contains("HTTPS", ignoreCase = true) ||
-            message.contains("unsicher", ignoreCase = true) -> {
-            if (allowLanCleartext) {
-                context.getString(R.string.settings_test_cleartext_blocked) + " " + message
-            } else {
-                context.getString(R.string.settings_test_cleartext_blocked)
+        val result = testResult
+        if (result != null && !testing) {
+            val isSuccess = result.status == de.fridgetrack.app.data.ConnectionProbeStatus.CONNECTED
+            Text(
+                text = if (isSuccess) result.message else "❌ ${result.message}",
+                style = MaterialTheme.typography.bodySmall,
+                color = if (isSuccess) FridgeColors.TealFresh else MaterialTheme.colorScheme.error
+            )
+            if (!isSuccess) {
+                TextButton(onClick = { saveAndTest() }) {
+                    Text("Erneut versuchen")
+                }
             }
         }
-        error is java.net.SocketTimeoutException ||
-            message.contains("timeout", ignoreCase = true) ||
-            message.contains("TIMEOUT", ignoreCase = true) ||
-            error is java.io.InterruptedIOException -> {
-            context.getString(R.string.settings_test_timeout)
-        }
-        message.startsWith("HTTP ") -> {
-            val code = message.removePrefix("HTTP ").substringBefore(':').toIntOrNull()
-            if (code != null) {
-                context.getString(R.string.settings_test_http_error, code, message.substringAfter(':', "").trim().take(160))
-            } else {
-                context.getString(R.string.settings_test_network_error, message)
-            }
-        }
-        message.contains("Ungültige", ignoreCase = true) -> context.getString(R.string.settings_test_invalid_url)
-        else -> context.getString(R.string.settings_test_network_error, message)
     }
 }

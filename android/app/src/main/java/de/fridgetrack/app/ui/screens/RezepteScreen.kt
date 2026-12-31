@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -38,8 +39,6 @@ import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Checkbox
-import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -411,13 +410,18 @@ private fun RecipeSummaryCard(
     onClick: () -> Unit
 ) {
     val match = recipe.matchPercent
+    val matchLabel = when {
+        match >= 80 -> "Gut da"
+        match >= 50 -> "Teilweise da"
+        else -> "Wenig da"
+    }
     val (matchContainer, matchOnContainer) = when {
         match >= 80 -> FridgeColors.TealFreshContainer to FridgeColors.TealFreshOnContainer
         match >= 50 -> FridgeColors.AmberSoonContainer to FridgeColors.AmberSoonOnContainer
         else -> FridgeColors.MagentaExpiredContainer to FridgeColors.MagentaExpiredOnContainer
     }
 
-    EditorialCard(onClick = onClick) {
+    EditorialCard(onClick = onClick, contentDescription = "Rezept ${recipe.title} öffnen, $matchLabel ($match%)") {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -452,7 +456,7 @@ private fun RecipeSummaryCard(
                 }
                 Surface(color = matchContainer, shape = RoundedCornerShape(10.dp)) {
                     Text(
-                        text = "$match% da",
+                        text = "$match% • $matchLabel",
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Bold,
                         color = matchOnContainer,
@@ -491,19 +495,31 @@ private fun RecipeSummaryCard(
                 }
             }
 
-            LinearProgressIndicator(
-                progress = { match / 100f },
-                color = when {
-                    match >= 80 -> FridgeColors.TealFresh
-                    match >= 50 -> FridgeColors.AmberSoon
-                    else -> FridgeColors.MagentaExpired
-                },
-                trackColor = MaterialTheme.colorScheme.surfaceVariant,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(6.dp)
-                    .clip(RoundedCornerShape(3.dp))
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                LinearProgressIndicator(
+                    progress = { match / 100f },
+                    color = when {
+                        match >= 80 -> FridgeColors.TealFresh
+                        match >= 50 -> FridgeColors.AmberSoon
+                        else -> FridgeColors.MagentaExpired
+                    },
+                    trackColor = MaterialTheme.colorScheme.surfaceVariant,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(6.dp)
+                        .clip(RoundedCornerShape(3.dp))
+                )
+                Text(
+                    text = "$match% $matchLabel",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = matchOnContainer
+                )
+            }
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -639,17 +655,21 @@ private fun RecipeDetailDialog(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .semantics(mergeDescendants = true) {
+                                        contentDescription = "Schritt ${index + 1}: $step, ${if (checkedSteps[index]) "erledigt" else "offen"}"
+                                    }
                                     .clickable {
                                         checkedSteps[index] = !checkedSteps[index]
                                     }
-                                    .padding(vertical = 4.dp),
+                                    .heightIn(min = 48.dp)
+                                    .padding(horizontal = 4.dp, vertical = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Checkbox(
-                                    checked = checkedSteps[index],
-                                    onCheckedChange = { checkedSteps[index] = it },
-                                    colors = CheckboxDefaults.colors(checkedColor = FridgeColors.TealFresh),
+                                Icon(
+                                    imageVector = if (checkedSteps[index]) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
+                                    contentDescription = null,
+                                    tint = if (checkedSteps[index]) FridgeColors.TealFresh else FridgeColors.InkMuted,
                                     modifier = Modifier.size(28.dp)
                                 )
                                 Surface(

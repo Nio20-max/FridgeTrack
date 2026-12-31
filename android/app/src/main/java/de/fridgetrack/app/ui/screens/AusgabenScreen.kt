@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -184,42 +185,47 @@ fun AusgabenScreen(
         }
 
         item {
-            Row(
+            Column(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Button(
-                    onClick = { launchReceiptCamera() },
-                    enabled = !ocrLoading,
-                    colors = ButtonDefaults.buttonColors(containerColor = FridgeColors.TealFresh),
-                    shape = RoundedCornerShape(12.dp),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                    modifier = Modifier.weight(1f)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Icon(Icons.Default.CameraAlt, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(5.dp))
-                    Text("Bon fotografieren", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-                OutlinedButton(
-                    onClick = { imagePickerLauncher.launch("image/*") },
-                    enabled = !ocrLoading,
-                    shape = RoundedCornerShape(12.dp),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(Icons.Default.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(5.dp))
-                    Text("Aus Galerie", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Button(
+                        onClick = { launchReceiptCamera() },
+                        enabled = !ocrLoading,
+                        colors = ButtonDefaults.buttonColors(containerColor = FridgeColors.TealFresh),
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp),
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                    ) {
+                        Icon(Icons.Default.CameraAlt, contentDescription = "Bon fotografieren", modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Bon fotografieren", maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
+                    OutlinedButton(
+                        onClick = { imagePickerLauncher.launch("image/*") },
+                        enabled = !ocrLoading,
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp),
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                    ) {
+                        Icon(Icons.Default.PhotoLibrary, contentDescription = "Bon aus Galerie wählen", modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Aus Galerie", maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
                 }
                 OutlinedButton(
                     onClick = { showTextImportDialog = true },
                     shape = RoundedCornerShape(12.dp),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                    modifier = Modifier.weight(1f)
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
                 ) {
-                    Icon(Icons.Default.TextSnippet, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(5.dp))
-                    Text("Bon-Text", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Icon(Icons.Default.TextSnippet, contentDescription = "Bon-Text eingeben", modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Bon-Text eingeben", maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
             }
             if (ocrLoading) {
@@ -401,7 +407,10 @@ private fun ExpenseKpiCard(
 private fun ReceiptCard(receipt: Receipt) {
     var expanded by remember { mutableStateOf(false) }
 
-    EditorialCard(onClick = { expanded = !expanded }) {
+    EditorialCard(
+        onClick = { expanded = !expanded },
+        contentDescription = if (expanded) "Kassenbon ${receipt.store} einklappen" else "Kassenbon ${receipt.store} ausklappen"
+    ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -440,7 +449,7 @@ private fun ReceiptCard(receipt: Receipt) {
                     )
                     Icon(
                         imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                        contentDescription = null
+                        contentDescription = if (expanded) "Positionen ausblenden" else "Positionen anzeigen"
                     )
                 }
             }
