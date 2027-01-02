@@ -60,16 +60,16 @@ KNOWN_STORES = [
     "DENNS",
 ]
 
+# Header/summary keywords that mark non-product lines. Kept narrow enough that
+# ordinary product names like "PROTEIN BAR" or "NETTO BIO MILCH" are not dropped.
 IGNORE_LINE_KEYWORDS = (
-    "SUMME",
+    "ZWISCHENSUMME",
     "GESAMT",
     "ZU ZAHLEN",
-    "ZWISCHENSUMME",
     "SUBTOTAL",
     "MWST",
     "UST",
     "STEUER",
-    "NETTO",
     "BRUTTO",
     "PFAND",
     "LEERGUT",
@@ -96,11 +96,27 @@ IGNORE_LINE_KEYWORDS = (
     "VIELEN DANK",
     "PREISVORTEIL",
     "GUTHABEN",
-    "BAR",
 )
-
+# Match summary markers only at the start of a line (optionally prefixed by
+# "SUMME" / "NETTO" / "BAR" as receipt labels), so product lines containing
+# those words are preserved.
+# Summary/metadata lines: anchored at line start so product names containing
+# "BAR" ("PROTEIN BAR") or "NETTO" ("NETTO BIO MILCH") are preserved.
+# "NETTO"/"BAR"/"BRUTTO" only count as labels when followed by a price-like
+# number or another summary keyword, not when followed by product words.
+_SUMMARY_PREFIX = (
+    r"(?:SUMME|GESAMT(?:BETRAG)?|ZWISCHENSUMME|ZU\s+ZAHLEN|SUBTOTAL|PAYBACK|"
+    r"BAR|NETTO|BRUTTO)"
+)
 IGNORE_LINE_RE = re.compile(
-    r"(?:^|\b)(?:" + "|".join(re.escape(kw) for kw in IGNORE_LINE_KEYWORDS) + r")(?:\b|$)",
+    r"^\s*" + _SUMMARY_PREFIX + r"(?:\s+(?:EUR|CHF|\d)|$)"
+    + r"|^\s*(?:"
+    + "|".join(
+        re.escape(kw)
+        for kw in IGNORE_LINE_KEYWORDS
+        if kw not in ("SUMME", "PAYBACK")
+    )
+    + r")\b",
     re.IGNORECASE,
 )
 
@@ -464,6 +480,24 @@ async def lookup_barcode(conn: sqlite3.Connection, barcode: str) -> dict[str, An
     }
 
 
+def get_min_quantity(conn: sqlite3.Connection, snapshot: sqlite3.Row | dict[str, Any]) -> int:
+    """Return the minimum stock threshold for the item group of snapshot."""
+    keys = snapshot.keys() if hasattr(snapshot, "keys") else snapshot
+    barcode = str(snapshot["barcode"] or "").strip() if "barcode" in keys else ""
+    name = str(snapshot["name"] or "").strip()
+    if barcode:
+        rows = conn.execute(
+            "SELECT min_quantity FROM items WHERE barcode = ? AND barcode != ''",
+            (barcode,),
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            "SELECT min_quantity FROM items WHERE LOWER(TRIM(name)) = LOWER(TRIM(?))",
+            (name,),
+        ).fetchall()
+    return max((int(r["min_quantity"] or 0) for r in rows), default=0)
+
+
 def add_to_shopping_list(
     conn: sqlite3.Connection,
     *,
@@ -577,6 +611,7 @@ def adjust_item_quantity(
     item_id: int,
     delta: int,
     auto_add_to_shopping: bool = True,
+    defer_restock: bool = False,
 ) -> Optional[dict[str, Any]]:
     row = conn.execute("SELECT * FROM items WHERE id = ?", (item_id,)).fetchone()
     if row is None:
@@ -586,7 +621,7 @@ def adjust_item_quantity(
     decreased = delta < 0
     if new_qty <= 0:
         conn.execute("DELETE FROM items WHERE id = ?", (item_id,))
-        restock_item = check_and_auto_restock(conn, row) if decreased else None
+        restock_item = (None if defer_restock else check_and_auto_restock(conn, row)) if decreased else None
         shopping_item = None
         has_min_stock = "min_quantity" in row.keys() and int(row["min_quantity"] or 0) > 0
         if restock_item is not None:
@@ -612,7 +647,7 @@ def adjust_item_quantity(
         "UPDATE items SET quantity = ?, updated_at = ? WHERE id = ?",
         (new_qty, now, item_id),
     )
-    restock_item = check_and_auto_restock(conn, row) if decreased else None
+    restock_item = (None if defer_restock else check_and_auto_restock(conn, row)) if decreased else None
     updated = conn.execute("SELECT * FROM items WHERE id = ?", (item_id,)).fetchone()
     return {
         "deleted": False,
@@ -631,8 +666,15 @@ def categorize_item(name: str) -> str:
 
 
 def _parse_german_cents(price_str: str) -> int:
-    normalized = price_str.strip().replace(".", "").replace(",", ".")
-    return int(round(float(normalized) * 100))
+    raw = price_str.strip()
+    # A dot is a thousands separator only when followed by exactly three digits
+    # and a German decimal comma (e.g. "1.234,56"). Otherwise it is a decimal
+    # point (e.g. "1.99" -> 199 cents).
+    if not re.search(r"\d{1,3}\.\d{3},", raw):
+        raw = raw.replace(",", ".")
+    else:
+        raw = re.sub(r"(?<=\d)\.(?=\d{3}(?:[,.]|$))", "", raw).replace(",", ".")
+    return int(round(float(raw) * 100))
 
 
 def parse_german_receipt(raw_text: str) -> dict[str, Any]:
@@ -662,10 +704,14 @@ def parse_german_receipt(raw_text: str) -> dict[str, Any]:
 
     total_cents: Optional[int] = None
     total_re = re.compile(
-        r"(?:SUMME|GESAMT(?:BETRAG)?|ZU\s+ZAHLEN|TOTAL)\b.*?(-?\d+[,.]\d{2})",
+        r"\b(?:SUMME|GESAMT(?:BETRAG)?|ZU\s+ZAHLEN|TOTAL)\b.*?(-?\d+[,.]\d{2})",
         re.IGNORECASE,
     )
     for line in lines:
+        # Product lines (e.g. "TOTAL PROTEIN BAR 2,49") must not overwrite the
+        # total: only summary lines whose total marker is near the start count.
+        if not re.match(r"^\s*(?:SUMME|GESAMT(?:BETRAG)?|ZU\s+ZAHLEN|TOTAL)\b", line, re.IGNORECASE):
+            continue
         m = total_re.search(line)
         if m:
             cents = _parse_german_cents(m.group(1))
@@ -779,6 +825,49 @@ def serialize_recipe_row(conn: sqlite3.Connection, row: sqlite3.Row) -> dict[str
     }
 
 
+def _contains_word(needle: str, haystack: str) -> bool:
+    """Word-boundary-delimited containment of needle inside haystack."""
+    return bool(re.search(r"(?<!\w)" + re.escape(needle) + r"(?!\w)", haystack))
+
+
+def _prefix_word(needle: str, haystack: str) -> bool:
+    """Needle starts a word in haystack (e.g. 'milch' in 'vollmilch' is NOT this)."""
+    return bool(re.search(r"(?<!\w)" + re.escape(needle) + r"\w*", haystack))
+
+
+def _suffix_word(needle: str, haystack: str) -> bool:
+    """Needle ends a word in haystack (e.g. 'vollmilch' in 'milch' is false,
+    'milch' at the end of 'vollmilch' is true)."""
+    return bool(re.search(r"\w*" + re.escape(needle) + r"(?!\w)", haystack))
+
+
+def ingredient_matches_stock(ingredient_name: str, stock_name: str) -> bool:
+    """Match an ingredient against an inventory item with word-boundary safety.
+
+    Short names (< 3 chars, e.g. "Ei") require an exact whole-word match on
+    both sides so they cannot match substrings like "Reis" or "Fleisch".
+    For names >= 3 chars, substring containment is allowed only when the
+    matched span starts and ends at word boundaries (e.g. "Eier" in
+    "Bio-Eier"), which still blocks "ei" inside "reis"/"fleisch".
+    """
+    ing = ingredient_name.lower().strip()
+    inv = stock_name.lower().strip()
+    if not ing or not inv:
+        return False
+    if len(ing) < 3 or len(inv) < 3:
+        return bool(re.search(r"(?<!\w)" + re.escape(ing) + r"(?!\w)", inv)) or bool(
+            re.search(r"(?<!\w)" + re.escape(inv) + r"(?!\w)", ing)
+        )
+    return (
+        _contains_word(ing, inv)
+        or _contains_word(inv, ing)
+        or _prefix_word(ing, inv)
+        or _prefix_word(inv, ing)
+        or _suffix_word(ing, inv)
+        or _suffix_word(inv, ing)
+    )
+
+
 def fetch_recipes_with_stock(
     conn: sqlite3.Connection,
     sort: Optional[str] = None,
@@ -802,16 +891,14 @@ def fetch_recipes_with_stock(
         in_stock_count = 0
         expiring_ingredients: list[str] = []
         for ing in ingredients:
-            ing_lower = ing["name"].lower()
             matched = any(
-                (ing_lower in inv_name) or (len(inv_name) >= 3 and inv_name in ing_lower)
-                for inv_name in inv_names
+                ingredient_matches_stock(ing["name"], inv_name) for inv_name in inv_names
             )
             if matched:
                 in_stock_count += 1
             ing["in_stock"] = matched
             if any(
-                (ing_lower in inv_name) or (len(inv_name) >= 3 and inv_name in ing_lower)
+                ingredient_matches_stock(ing["name"], inv_name)
                 for inv_name in expiring_inv_names
             ):
                 expiring_ingredients.append(ing["name"])
@@ -957,20 +1044,21 @@ def parse_german_ingredient(raw: Any) -> Optional[dict[str, Any]]:
 
     quantity = 1.0
     unit = "Stk"
-    # Leading quantity: number, fraction, unicode fraction, or range ("2-3")
-    qty_re = r"(?:\d+(?:[.,]\d+)?\s*[½¼¾⅓⅔]?|\d+\s+\d+/\d+|\d+/\d+|[½¼¾⅓⅔])"
-    m = re.match(rf"^({qty_re})(?:\s*-\s*({qty_re}))?\s+(.*)$", text)
+    # Mixed numbers like "1 1/2" must precede plain decimals so the fraction
+    # is not mistaken for the rest of the ingredient line.
+    qty_re = r"(?:\d+\s+\d+/\d+|\d+(?:[.,]\d+)?\s*[½¼¾⅓⅔]?|\d+/\d+|[½¼¾⅓⅔])"
+    m = re.match(rf"^({qty_re})(?:\s*-\s*({qty_re}))?(?:\s+|(?=[A-Za-zÄÖÜäöüß]))(.*)$", text)
     if m:
         first = _parse_quantity_number(m.group(1))
         second = _parse_quantity_number(m.group(2)) if m.group(2) else None
         if first is not None:
             quantity = (first + second) / 2 if second is not None else first
             rest = m.group(3).strip()
-            # Unit is the first whitespace-delimited token if it looks like a unit
-            parts = rest.split(None, 1)
-            if parts and parts[0].lower().rstrip(".") in _KNOWN_UNITS:
-                unit = parts[0].rstrip(".")
-                rest = parts[1].strip() if len(parts) > 1 else ""
+            # Unit can be whitespace-separated ("250 g Mehl") or glued ("250g Mehl").
+            unit_match = re.match(r"^([A-Za-zÄÖÜäöüß]+)\.?\s*(.*)$", rest)
+            if unit_match and unit_match.group(1).lower() in _KNOWN_UNITS:
+                unit = unit_match.group(1)
+                rest = unit_match.group(2).strip()
             text = rest
 
     text = text.strip(" ,;:-")

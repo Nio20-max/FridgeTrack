@@ -4,39 +4,37 @@ Local preparation only — nothing in this document publishes or submits anythin
 It describes the exact steps to publish **version 2.5.0 / versionCode 6** from
 `https://github.com/Nio20-max/FridgeTrack`.
 
-## Current state before release (verified 2026-12-30)
+## Current state after release (verified 2026-12-31)
 
 | Item | State |
 | --- | --- |
 | `android/app/build.gradle.kts` | `applicationId = de.fridgetrack.app`, `versionCode = 6`, `versionName = "2.5.0"`, `minSdk = 26`, `targetSdk = 35` |
 | Release signing | `signingConfigs.release` reads `FRIDGETRACK_KEYSTORE`, `FRIDGETRACK_KEYSTORE_PASSWORD`, `FRIDGETRACK_KEY_ALIAS` (default `fridgetrack`), `FRIDGETRACK_KEY_PASSWORD`; v2 + v3 signing enabled, v1 disabled |
-| `.github/workflows/release.yml` | Present (untracked sibling work as of 2026-12-30): triggers on `v*` tags + `workflow_dispatch`, decodes `FRIDGETRACK_KEYSTORE_BASE64`, runs `./gradlew assembleRelease`, verifies signature with `apksigner`, publishes signed `FridgeTrack.apk` + `sha256sums.txt` via `gh release create`. Note: GitHub computes `assets[].digest` automatically for the uploaded APK. |
-| Git tags | none yet |
+| `.github/workflows/release.yml` | Present: triggers on `v*` tags only, validates the tag against Gradle `versionName`/`versionCode`, decodes `FRIDGETRACK_KEYSTORE_BASE64`, runs `./gradlew assembleRelease`, verifies v2/v3 signatures + pinned certificate with `apksigner`, publishes signed `FridgeTrack.apk` + `sha256sums.txt` via `gh release create`, and asserts the published APK `assets[].digest` matches the built file. |
+| Git tag / release commit | **Published:** tag `v2.5.0-6` at commit `76db903ac73757a4d6cf4dfb4aeed1a442936192` |
+| Published APK | `FridgeTrack.apk` from GitHub Release `v2.5.0-6`, 44,072,775 B, SHA-256 `9c32f64ecab5dafbce197891309e111243106c3ef676d4a42fa3b4026a18bca2` |
+| Signing certificate | SHA-256 `06b6ce388704de349c7c2204c3bec7590b66a86050e40c4c705378392452de31` (already in `AllowedAPKSigningKeys` in `metadata/de.fridgetrack.app.yml`) |
 | Dependencies (barcode / OCR) | **ML Kit removed**; replaced by Apache-2.0 `com.google.zxing:core:3.5.3` + `com.rmtheis:tess-two:9.1.0` with bundled `tessdata_fast` `deu`/`eng` models (Apache-2.0). No Play Services, no `NonFreeDep`, no `NonFreeAssets`. |
-| Reproducibility | **Verified reproducible signed release**: two clean `assembleRelease` builds produced identical SHA-256 digests (`77a62b6f...`) after the deterministic `sdkReleaseDependencyData` task workaround; satisfies F-Droid main `Binaries:` + `AllowedAPKSigningKeys`. IzzyOnDroid accepts the developer-signed APK as well. |
+| Reproducibility | **Verified reproducible signed release**: two clean `assembleRelease` builds produced identical SHA-256 digests after the deterministic `sdkReleaseDependencyData` task workaround; satisfies F-Droid main `Binaries:` + `AllowedAPKSigningKeys`. IzzyOnDroid accepts the developer-signed APK as well. |
 | License | MIT (`LICENSE`), third-party list in `THIRD_PARTY_NOTICES.md` |
-| Fastlane metadata | `fastlane/metadata/android/{en-US,de-DE}/` (this branch) |
-| F-Droid metadata | `metadata/de.fridgetrack.app.yml` (this branch) |
+| Fastlane metadata | `fastlane/metadata/android/{en-US,de-DE}/` (complete, no placeholders) |
+| F-Droid metadata | `metadata/de.fridgetrack.app.yml` with `Builds[0].commit: 76db903ac73757a4d6cf4dfb4aeed1a442936192`, no TODO placeholders |
 | Icon | 512x512 PNG at `fastlane/metadata/android/en-US/images/icon.png` and `metadata/en-US/icon.png`, rendered from the adaptive vector drawables `android/app/src/main/res/drawable/ic_launcher_{foreground,background}.xml` |
 
 ### Screenshots note
 
 `docs/screenshots/` contains `inventory.png`, `shopping.png`, `recipes.png`,
 `expenses.png`. All 4 were copied into
-`fastlane/metadata/android/{en-US,de-DE}/images/phoneScreenshots/`.
-**Mismatch caveat:** these are web/UI screenshots from the initial commit
-(2026-12-09) and may not reflect the current Android Material 3 UI or the
-newer auth/onboarding screens. Replace them with actual Android phone
-screenshots from the 2.5.0 release build before publishing if the visuals
-differ.
+`fastlane/metadata/android/{en-US,de-DE}/images/phoneScreenshots/` and
+**refreshed from the 2.5.0 release build** (1080x2400 Android phone captures,
+Material 3 UI), not web/UI screenshots. No further refresh is pending.
 
 ---
 
 ## Step 0 — prerequisite: commit & configure `.github/workflows/release.yml`
 
-The workflow (`.github/workflows/release.yml`, currently untracked sibling
-work) must be committed/pushed before tagging. It triggers on `v*` tags and
-`workflow_dispatch`, decodes `FRIDGETRACK_KEYSTORE_BASE64` into
+The workflow (`.github/workflows/release.yml`) is committed on `main`. It triggers on `v*` tags and
+tag push, decodes `FRIDGETRACK_KEYSTORE_BASE64` into
 `$RUNNER_TEMP/fridgetrack-release.keystore`, exports
 `FRIDGETRACK_KEYSTORE` to `$GITHUB_ENV`, builds via
 `cd android && ./gradlew assembleRelease --no-daemon`, verifies with
@@ -48,10 +46,11 @@ Required GitHub repository secrets (never echo them):
 `FRIDGETRACK_KEY_PASSWORD`, and `FRIDGETRACK_KEY_ALIAS`
 (default `fridgetrack` in `build.gradle.kts` if unset).
 
-The `sha256sums.txt` asset satisfies the app's in-app updater requirement
-for a SHA-256 digest (see `docs/TROUBLESHOOTING.md`,
-"Kein SHA-256-Prüfwert im Release vorhanden"); GitHub also sets
-`assets[].digest` to `sha256:<hex>` for the uploaded APK.
+`sha256sums.txt` does **not** satisfy the app's in-app updater requirement —
+the updater reads `assets[].digest` on the `FridgeTrack.apk` asset (see
+`docs/TROUBLESHOOTING.md`, "Kein SHA-256-Prüfwert im Release vorhanden").
+GitHub sets `assets[].digest` to `sha256:<hex>` automatically for the uploaded
+APK, and the workflow now asserts that it matches the built `FridgeTrack.apk`.
 
 Verify the in-app updater contract after the run:
 
@@ -83,9 +82,10 @@ git rev-parse HEAD
 
 ---
 
-## Step 1 — tag and signed release
+## Step 1 — tag and signed release (completed historical step for v2.5.0-6)
 
-Tag format is `v<versionName>-<versionCode>`, i.e. `v2.5.0-6`:
+Tag format is `v<versionName>-<versionCode>`, i.e. `v2.5.0-6`. The tag was
+created and pushed at commit `76db903ac73757a4d6cf4dfb4aeed1a442936192`:
 
 ```bash
 git status --short                      # ensure clean tree
@@ -93,34 +93,48 @@ git tag -a v2.5.0-6 -m "FridgeTrack 2.5.0 (versionCode 6)"
 git push origin v2.5.0-6
 ```
 
-The tag push triggers `.github/workflows/release.yml`. Wait for the signed
-APK asset and its SHA-256 digest to appear on the GitHub Release.
+The tag push triggered `.github/workflows/release.yml`, which published the
+signed APK asset and its SHA-256 digest on the GitHub Release.
 
-Then fill the two TODO placeholders in `metadata/de.fridgetrack.app.yml`:
+`metadata/de.fridgetrack.app.yml` is already filled (no TODO placeholders):
 
 ```yaml
-Binaries:
-  - https://github.com/Nio20-max/FridgeTrack/releases/download/v2.5.0-6/FridgeTrack.apk
+Binaries: https://github.com/Nio20-max/FridgeTrack/releases/download/v%v-%c/FridgeTrack.apk
 AllowedAPKSigningKeys:
   - "06b6ce388704de349c7c2204c3bec7590b66a86050e40c4c705378392452de31"
 Builds:
   - versionName: 2.5.0
     versionCode: 6
-    commit: "<FULL_COMMIT_SHA_OF_TAG_v2.5.0-6>"
+    commit: 76db903ac73757a4d6cf4dfb4aeed1a442936192
+    subdir: android/app
+    gradle:
+      - yes
+    output: build/outputs/apk/release/app-release-unsigned.apk
 ```
 
-`AllowedAPKSigningKeys` is already filled; `Builds[0].commit` stays `TODO` until
-the release tag `v2.5.0-6` exists, and `AuthorEmail` stays `TODO`.
+`Binaries` is a single versioned URL string (not a YAML list): F-Droid
+expands `%v` (versionName) and `%c` (versionCode) for each build, so future
+`v<versionName>-<versionCode>` tags resolve automatically, and it verifies the
+reproducible build output against that upstream-signed APK before using the
+upstream binary. `subdir` is relative to the repository root (`android/app`),
+and `output` is relative to `subdir` (`build/outputs/apk/release/app-release-unsigned.apk`
+inside `android/app`, i.e. `android/app/build/outputs/apk/release/app-release-unsigned.apk`
+from the repo root).
 
-Sanity-check the APK locally:
+`AuthorEmail` is `github.bridged424@passmail.com`,
+`AllowedAPKSigningKeys` is filled, and `Builds[0].commit` records the tag
+commit. For future releases, repeat this step with the new tag and commit SHA.
+
+Published APK sanity check (expected values for `v2.5.0-6`):
 
 ```bash
 sha256sum FridgeTrack.apk
+# 9c32f64ecab5dafbce197891309e111243106c3ef676d4a42fa3b4026a18bca2  FridgeTrack.apk (44,072,775 B)
 apksigner verify --verbose --print-certs FridgeTrack.apk   # or: keytool -printcert -jarfile FridgeTrack.apk
 ```
 
-`apksigner` output must show the same SHA-256 certificate digest as
-`AllowedAPKSigningKeys` and `v2`/`v3` scheme verification.
+`apksigner` output shows the same SHA-256 certificate digest as
+`AllowedAPKSigningKeys` (`06b6ce...de31`) and `v2`/`v3` scheme verification.
 
 ---
 
@@ -145,16 +159,16 @@ before F-Droid main because it requires no reproducible build.
    - Application ID: `de.fridgetrack.app`
    - Source repo: `https://github.com/Nio20-max/FridgeTrack`
    - Release APK URL: `https://github.com/Nio20-max/FridgeTrack/releases/download/v2.5.0-6/FridgeTrack.apk`
-   - Signing certificate SHA-256 (64 lowercase hex chars)
-   - APK SHA-256 digest from the release
    - Signing certificate SHA-256: `06b6ce388704de349c7c2204c3bec7590b66a86050e40c4c705378392452de31`
      (lowercase hex, matches `AllowedAPKSigningKeys`).
    - Note that Google ML Kit has been replaced by Apache-2.0 ZXing core 3.5.3 +
      tess-two 9.1.0 with bundled `tessdata_fast` deu/eng models; no Play
      Services dependency and no `NonFreeDep` / `NonFreeAssets` anti-features apply.
    - Note that the signed release build is reproducible (two clean builds with
-     identical SHA-256 `77a62b6f...` via the deterministic
-     `sdkReleaseDependencyData` task), which also satisfies F-Droid main.
+     identical SHA-256 via the deterministic `sdkReleaseDependencyData` task),
+     which also satisfies F-Droid main. The published APK SHA-256 is
+     `9c32f64ecab5dafbce197891309e111243106c3ef676d4a42fa3b4026a18bca2`
+     (44,072,775 B).
 3. Wait for the Izzy bot to pick up the tag/metadata; it re-scans periodically.
    Track the issue until `de.fridgetrack.app` appears in the repo index.
 
@@ -181,7 +195,7 @@ Services dependency, no runtime model download, and therefore no
 `NonFreeDep` or `NonFreeAssets` anti-feature.
 
 **Reproducibility is achieved:** two clean signed `assembleRelease` builds
-produce identical SHA-256 digests (`77a62b6f...`) once the
+produce identical SHA-256 digests once the
 `sdkReleaseDependencyData` task is made deterministic; dependency versions are
 pinned and OCR models are bundled (no dynamic download at build or run time).
 The release signing keystore lives only on the maintainer's machine

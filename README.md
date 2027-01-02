@@ -1,10 +1,12 @@
 # FridgeTrack
 
-> **Note / Hinweis:** This entire codebase (backend, web PWA, and native Android app) was written with AI assistance.
+> **Note / Hinweis:** This entire codebase (backend, installable web app, and native Android app) was written with AI assistance.
 
 A **self-hosted, local-only** kitchen & household inventory tracker with barcode/QR scanning, expiration tracking, meal planning, recipe management (with multi-site & Instagram Reel import), receipt OCR & cost tracking, and a native Android app.
 
-**There is no public hosted service, no account required, and no author-operated server.** Everything runs on your own machine or LAN. `FRIDGETRACK_AUTH_MODE` defaults to `off` (no login); an optional shared-token mode (`token`) is available for LAN use. Because no public service is offered by the author, no Impressum / Datenschutzerklärung is required — you are the operator of your own instance.
+The web interface is an **installable web app** (browser "Add to Home Screen" via `manifest.json`) with **no offline caching / service worker** — it requires a reachable server. The native Android app provides an **offline outbox** for queued actions while disconnected.
+
+**There is no author-operated public hosted service and no account required.** Everything runs on your own machine or LAN. `FRIDGETRACK_AUTH_MODE` defaults to `off` (no login); optional `token` (shared Bearer token) and `accounts` (self-hosted multi-user accounts for LAN/VPN instances) modes are available. Because no public service is offered by the author, no Impressum / Datenschutzerklärung is required — you are the operator of your own instance.
 
 ## Documentation
 
@@ -50,8 +52,8 @@ A **self-hosted, local-only** kitchen & household inventory tracker with barcode
 
 ```text
 fridgetrack/
-├── backend/   # Python FastAPI + SQLite REST API (serves Web PWA at /)
-├── web/       # Zero-build German PWA (HTML/CSS/JS)
+├── backend/   # Python FastAPI + SQLite REST API (serves the web app at /)
+├── web/       # Zero-build German installable web app (HTML/CSS/JS; no offline caching)
 └── android/   # Native Kotlin + Jetpack Compose + Material 3 + CameraX + ZXing + tess-two (FOSS, no Play Services)
 ```
 
@@ -76,7 +78,7 @@ Open `http://localhost:8790` in your browser.
 #### Environment Variables
 | Variable | Default | Description |
 | --- | --- | --- |
-| **`FRIDGETRACK_AUTH_MODE`** | **`off`** | **Auth switch: `off` (no login) \| `token` (one shared Bearer token for LAN)** |
+| **`FRIDGETRACK_AUTH_MODE`** | **`off`** | **Auth switch: `off` (no login) \| `token` (one shared Bearer token for LAN) \| `accounts` (optional self-hosted multi-user accounts for LAN/VPN, HTTPS + `FRIDGETRACK_AUTH_ORIGIN` required)** |
 | `FRIDGETRACK_DATA_DIR` | `.` (parent of `FRIDGETRACK_DB_PATH`) | Base data directory: DB and `app/` |
 | `FRIDGETRACK_DB_PATH` | `<data_dir>/fridgetrack.db` | Central SQLite DB path |
 | `FRIDGETRACK_API_TOKEN` | *(unset)* | Shared Bearer token for `FRIDGETRACK_AUTH_MODE=token` (required in that mode) |
@@ -85,6 +87,10 @@ Open `http://localhost:8790` in your browser.
 | `FRIDGETRACK_PORT` | `8790` | Bind port |
 | `FRIDGETRACK_WEB_DIR` | `../web` | Static Web UI directory |
 | `FRIDGETRACK_APP_DIR` | `<db_dir>/app` | Directory for `latest.json` & `FridgeTrack.apk` self-updates |
+| `FRIDGETRACK_REGISTRATION_ENABLED` | `1` | In `accounts` mode: set to `0` / `false` / `no` / `off` to close self-registration (invite-only / existing accounts) |
+| `FRIDGETRACK_SESSION_TTL_SECONDS` | `86400` (24 h) | In `accounts` mode: Bearer session lifetime in seconds (minimum 60; invalid values fall back to 86400) |
+| `FRIDGETRACK_ALLOW_INSECURE_IMPORT` | *(unset)* | Opt-in (`1`, `true`, `yes`, `on`) to allow plain-HTTP / private-IP recipe & barcode import URLs; off by default for SSRF safety |
+| `FRIDGETRACK_DISABLE_YTDLP` | *(unset)* | Set to `1` / `true` / `yes` / `on` to disable `yt-dlp` Instagram Reel metadata extraction (forces embed/HTML fallback) |
 
 An unknown `FRIDGETRACK_AUTH_MODE` value fails startup closed — it never silently downgrades to `off`.
 
@@ -96,7 +102,7 @@ pytest -q
 
 ## Authentication & Deployment Modes
 
-Everything is controlled by **one switch**, `FRIDGETRACK_AUTH_MODE`. Leave it unset (or set `off`) for local no-login use; set `token` for a shared secret on a private LAN. FridgeTrack is strictly self-hosted / local-only — there is no public hosted tier or multi-user accounts service.
+Everything is controlled by **one switch**, `FRIDGETRACK_AUTH_MODE`. Leave it unset (or set `off`) for local no-login use; set `token` for a shared secret on a private LAN, or `accounts` for optional self-hosted multi-user accounts on a LAN/VPN instance (HTTPS + `FRIDGETRACK_AUTH_ORIGIN` required). There is no author-operated public hosted service; optional self-hosted accounts mode is for multi-user LAN/VPN instances, and `off` remains the default with no login required.
 
 ### (a) Local, no login (`off`, default)
 
@@ -124,6 +130,22 @@ uvicorn app:app --host 127.0.0.1 --port 8790
 ```
 
 An unknown `FRIDGETRACK_AUTH_MODE` value fails startup closed — it never silently downgrades to `off`.
+
+### (c) Optional self-hosted accounts for multi-user LAN/VPN (`accounts`)
+
+For self-hosted multi-user LAN/VPN instances only (not an author-operated public
+service), enable per-user accounts with HTTPS and an exact
+`FRIDGETRACK_AUTH_ORIGIN`:
+
+```bash
+export FRIDGETRACK_AUTH_MODE=accounts
+export FRIDGETRACK_AUTH_ORIGIN='https://fridge.home'
+export FRIDGETRACK_REGISTRATION_ENABLED=1   # opt-in self-registration
+export FRIDGETRACK_DATA_DIR=/var/lib/fridgetrack
+uvicorn app:app --host 127.0.0.1 --port 8790
+```
+
+`off` remains the default and no login is required.
 
 ### 2. Android App
 
@@ -154,10 +176,13 @@ Environment variables: `FRIDGETRACK_KEYSTORE`, `FRIDGETRACK_KEYSTORE_PASSWORD`,
 Release builds fail if the keystore or passwords are missing — they never silently
 produce an unsigned APK.
 
-The `.github/workflows/release.yml` workflow (tag push `v*` or manual dispatch)
-builds the signed APK and publishes `FridgeTrack.apk` plus `sha256sums.txt` as
-GitHub Release assets. GitHub computes the `sha256:` asset digest that the
-Android in-app updater verifies. Configure these **repository secrets** first:
+The `.github/workflows/release.yml` workflow (tag push `v*`) enforces the
+`v<versionName>-<versionCode>` tag format, verifies v2/v3 signatures against the
+pinned certificate, builds the signed APK and publishes `FridgeTrack.apk` plus
+`sha256sums.txt` as GitHub Release assets, then verifies that the published APK
+asset carries the matching `sha256:` digest. The Android in-app updater reads
+`assets[].digest` on `FridgeTrack.apk` — **not** `sha256sums.txt` (that file is
+provided only as a human-readable checksum). Configure these **repository secrets** first:
 
 | Secret | Value |
 | --- | --- |
@@ -175,7 +200,7 @@ FridgeTrack itself is licensed under the [MIT License](LICENSE) (Copyright (c) 2
 
 ### Third-party libraries
 
-The backend, Android app, and Web PWA build on open-source libraries and fonts — see
+The backend, Android app, and installable web app build on open-source libraries and fonts — see
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for the full list of dependencies,
 their licenses, and upstream project links.
 

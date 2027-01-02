@@ -1,7 +1,8 @@
 # FridgeTrack – Schnellstart (Selbst-Hosting mit Docker)
 
 FridgeTrack läuft mit **einem Befehl** auf deinem eigenen Rechner, NAS oder Server:
-FastAPI-Backend + deutsche Web-PWA in einem Container, SQLite-Datenbank in einem benannten Docker-Volume.
+FastAPI-Backend + deutsche installierbare Web-App in einem Container, SQLite-Datenbank in einem benannten Docker-Volume.
+Die Web-App nutzt kein Offline-Caching (kein Service Worker); die Android-App hat ein Offline-Outbox.
 
 > **Sicherheitshinweis vorweg:** FridgeTrack ist **ausschließlich selbst gehostet / lokal** — es gibt
 > keinen öffentlichen Dienst und kein Benutzerkonto beim Autor. Standardmäßig ist
@@ -43,8 +44,8 @@ Stoppen: `docker compose down` (Daten bleiben im Volume `fridgetrack_data` erhal
 
 Browser: **http://localhost:8790**
 
-Die Web-PWA ist komplett auf Deutsch: Vorrat, Einkaufsliste, Rezepte, Ausgaben,
-Meal-Plan, Barcode-Scan (manuell oder per Kamera).Für den Handy-Homescreen:
+Die installierbare Web-App ist komplett auf Deutsch: Vorrat, Einkaufsliste, Rezepte, Ausgaben,
+Meal-Plan, Barcode-Scan (manuell oder per Kamera). Für den Handy-Homescreen:
 URL im Browser öffnen → „Zum Startbildschirm hinzufügen“.
 
 ## 3. Android-App installieren & verbinden
@@ -101,12 +102,17 @@ fridgetrack.example.com {
 }
 ```
 
-Mit Caddy im Docker und gemeinsamem Netzwerk (beispielhaftes Compose-Fragment):
+Mit Caddy im Docker und gemeinsamem Netzwerk: Lege eine **eigene** Overlay-Datei
+`docker-compose.caddy.yml` neben `docker-compose.yml` an (so entsteht kein
+doppeltes Top-Level-`volumes:` und `fridgetrack_data` bleibt erhalten):
 
 ```yaml
+# docker-compose.caddy.yml — ZUSÄTZLICH zu docker-compose.yml
 services:
   caddy:
     image: caddy:2-alpine
+    # Im gemeinsamen Compose-Netzwerk erreicht Caddy den Container unter
+    # seinem Service-Namen (nicht 127.0.0.1, das wäre Caddy selbst).
     restart: unless-stopped
     ports:
       - "80:80"
@@ -119,11 +125,25 @@ services:
       - fridgetrack
 
 volumes:
+  fridgetrack_data:
   caddy_data:
   caddy_config:
 ```
 
-Files in `docker-compose.yml` ergänzen, `docker compose up -d` ausführen.
+In der `Caddyfile` für Caddy **im Docker** muss das Ziel der Service-Name sein
+(`127.0.0.1` wäre der Caddy-Container selbst):
+
+```caddyfile
+fridgetrack.example.com {
+    encode gzip
+    reverse_proxy fridgetrack:8790
+}
+```
+
+Starten mit `docker compose -f docker-compose.yml -f docker-compose.caddy.yml up -d`.
+Alternativ kannst du den `caddy`-Service direkt in `docker-compose.yml` ergänzen
+und dort **einen einzigen** `volumes:`-Block mit `fridgetrack_data`, `caddy_data`
+und `caddy_config` sowie `- ./Caddyfile:/etc/caddy/Caddyfile:ro` verwenden.
 Server-URL in der Android-App: `https://fridgetrack.example.com`.
 
 **Für eine reine LAN-Domain ohne Internet/ACME** (z. B. `fridge.home`) kannst du in Caddy
@@ -148,8 +168,10 @@ Alle Modi werden über **eine** Variable gesteuert: `FRIDGETRACK_AUTH_MODE`.
 | `off` (Standard) | Einzelner Nutzer auf Loopback / im vertrauenswürdigen LAN / hinter VPN | Kein Login, eine SQLite-DB |
 | `token` | Einzelner Nutzer im LAN, der ein gemeinsames Geheimnis nutzen will | Alle `/api/*` (außer Health/Update-Endpunkte) verlangen `Authorization: Bearer <FRIDGETRACK_API_TOKEN>` |
 
-Es gibt **keinen** gehosteten Mehrbenutzer-Modus und keine Konten — FridgeTrack läuft
-ausschließlich auf deiner eigenen Infrastruktur.
+Es gibt **keinen vom Autor betriebenen öffentlichen Hosting-Dienst**; für
+Mehrbenutzer-Instanzen im LAN/VPN steht optional der selbst gehostete
+`accounts`-Modus zur Verfügung (Standard bleibt `off`, kein Login erforderlich).
+FridgeTrack läuft ausschließlich auf deiner eigenen Infrastruktur.
 
 **`token` aktivieren:**
 
@@ -178,14 +200,27 @@ Alle Daten liegen im benannten Volume `fridgetrack_data` (`/data` im Container).
 
 **Empfohlen: konsistentes SQLite-Online-Backup** (auch bei laufendem Container):
 
+Der Container enthält kein `sqlite3`-CLI und läuft als Nicht-Root `fridgetrack` (UID 10001).
+Nutze daher die Python-Standardbibliothek `sqlite3.Connection.backup()` direkt im Container:
+
 ```bash
 mkdir -p backups
-docker compose exec -T fridgetrack \
-  sh -c 'command -v sqlite3 >/dev/null || (apt-get update && apt-get install -y --no-install-recommends sqlite3); \
-         sqlite3 "$FRIDGETRACK_DB_PATH" ".backup /data/backup.db"'
-docker cp fridgetrack:/data/backup.db backups/fridgetrack-$(date +%F).db
-docker compose exec -T fridgetrack rm -f /data/backup.db
+for db in $(docker compose exec -T fridgetrack \
+  python3 -c 'import glob, os; print("\n".join(sorted([os.environ["FRIDGETRACK_DB_PATH"]] + glob.glob("/data/users/*/fridgetrack.db"))))'); do
+  name="$(basename "$(dirname "$db")")-$(basename "$db")"
+  docker compose exec -T fridgetrack \
+    python3 -c 'import sqlite3, sys; src = sqlite3.connect(sys.argv[1]); dst = sqlite3.connect(sys.argv[2]); src.backup(dst); dst.close(); src.close()' \
+    "$db" "/data/backup.db"
+  docker cp "fridgetrack:/data/backup.db" "backups/fridgetrack-$(date +%F)-${name}"
+  docker compose exec -T fridgetrack rm -f /data/backup.db
+done
 ```
+
+Im Standardmodus (`off`/`token`) wird nur `/data/fridgetrack.db` gesichert. Im
+`accounts`-Modus liegt zusätzlich pro Konto eine eigene Datenbank unter
+`/data/users/*/fridgetrack.db` — die obige Schleife sichert **alle** diese
+Nutzer-DBs mit. Alternativ kann im `accounts`-Modus das komplette Volume
+gesichert werden (siehe nächste Methode).
 
 **Alternative: komplettes Volume sichern** (Container kurz stoppen für konsistenten Stand):
 

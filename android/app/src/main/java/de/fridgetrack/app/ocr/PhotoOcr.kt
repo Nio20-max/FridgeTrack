@@ -43,8 +43,10 @@ object PhotoOcr {
     fun deleteTempPhoto(context: Context, uri: Uri) {
         val photosDir = File(context.cacheDir, "photos").canonicalPath
         runCatching {
-            val path = uri.path ?: return@runCatching
-            val file = File(path)
+            // FileProvider Uris expose the relative file name via lastPathSegment,
+            // not a filesystem path in uri.path.
+            val name = uri.lastPathSegment ?: return@runCatching
+            val file = File(File(photosDir), name)
             if (file.canonicalPath.startsWith(photosDir + File.separator)) {
                 file.delete()
             }

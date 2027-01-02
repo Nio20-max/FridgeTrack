@@ -1,4 +1,4 @@
-• Optionale Anmeldemodi (ohne Login, gemeinsames Token, Mehrbenutzerkonten) mit Fail-Closed-Konfiguration.
+• Optionale Anmeldemodi (standardmäßig ohne Login, gemeinsames Token, optionale selbst gehostete Konten für Mehrbenutzer-LAN/VPN) mit Fail-Closed-Konfiguration.
 • Härtung öffentlicher Endpunkte gegen fremde Origin-Header sowie DNS-Rebinding / SSRF.
 • Verifizierter GitHub-Releases-Updater mit zwingender SHA-256-Prüfung der APK.
 • LAN-Klartext-HTTP nur nach expliziter Freigabe für private RFC1918-/ *.local-Adressen; öffentliche Server erfordern HTTPS.

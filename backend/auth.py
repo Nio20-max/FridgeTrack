@@ -96,6 +96,7 @@ auth_router = APIRouter(prefix="/api/auth", tags=["auth"])
 _RATE_LIMIT_MAX_ATTEMPTS = 10  # per (IP, username) login attempts / window
 _LOGIN_IP_MAX_ATTEMPTS = 60  # total login attempts per IP / window
 _REGISTER_MAX_ATTEMPTS = 20  # registration attempts per IP / window
+_TOKEN_IP_MAX_ATTEMPTS = 30  # failed Bearer token checks per IP / window
 _RATE_LIMIT_WINDOW_SECONDS = 60.0
 _RATE_LIMIT_MAX_KEYS = 500
 _rate_lock = threading.Lock()
@@ -136,16 +137,27 @@ def _check_register_rate_limit(request: Request) -> None:
     )
 
 
+def _check_token_rate_limit(request: Request) -> None:
+    """Bound failed Bearer token checks per client IP in token mode."""
+    _hit_rate_limit(("token", _client_key(request)), _TOKEN_IP_MAX_ATTEMPTS, time.monotonic())
+
+
+# Bound concurrent scrypt computations (~64 MiB each) to avoid OOM under
+# simultaneous login/register/password-change bursts.
+_SCRYPT_SEMAPHORE = threading.Semaphore(4)
+
+
 def _scrypt(password: str, salt: bytes, n: int, r: int, p: int, dklen: int) -> bytes:
-    return hashlib.scrypt(
-        password.encode("utf-8"),
-        salt=salt,
-        n=n,
-        r=r,
-        p=p,
-        dklen=dklen,
-        maxmem=SCRYPT_MAXMEM,
-    )
+    with _SCRYPT_SEMAPHORE:
+        return hashlib.scrypt(
+            password.encode("utf-8"),
+            salt=salt,
+            n=n,
+            r=r,
+            p=p,
+            dklen=dklen,
+            maxmem=SCRYPT_MAXMEM,
+        )
 
 
 def hash_password(password: str) -> str:
@@ -331,6 +343,11 @@ class AuthMiddleware:
             expected = get_api_token()
             provided = _extract_bearer(request)
             if not expected or provided is None or not hmac.compare_digest(provided, expected):
+                try:
+                    _check_token_rate_limit(request)
+                except HTTPException:
+                    await self._too_many_requests(send)
+                    return
                 await self._unauthorized(send)
                 return
             await self.app(scope, receive, send)
@@ -370,6 +387,10 @@ class AuthMiddleware:
     @classmethod
     async def _forbidden(cls, send: Any) -> None:
         await cls._response(send, 403, b'{"detail":"Origin not allowed"}')
+
+    @classmethod
+    async def _too_many_requests(cls, send: Any) -> None:
+        await cls._response(send, 429, b'{"detail":"Too many attempts, please try again later"}')
 
 
 class RegisterRequest(BaseModel):
@@ -479,6 +500,41 @@ def login(payload: LoginRequest, request: Request):
         _purge_expired_sessions(conn)
         token, expires_at = _create_session(conn, user_id)
     return JSONResponse(_session_response(token, expires_at))
+
+
+class PasswordChangeRequest(BaseModel):
+    current_password: str = Field(..., min_length=1, max_length=256)
+    new_password: str = Field(..., min_length=1, max_length=256)
+
+
+@auth_router.put("/password")
+def change_password(payload: PasswordChangeRequest, request: Request) -> dict[str, Any]:
+    """Change the current account's password and revoke all other sessions."""
+    if get_auth_mode() != "accounts":
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
+    user_id = require_user(request)
+    current_token = _extract_bearer(request)
+    _validate_password(payload.new_password)
+    with db_session(_ensure_auth_db()) as conn:
+        row = conn.execute(
+            "SELECT password_hash FROM users WHERE id = ?", (user_id,)
+        ).fetchone()
+        if row is None:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired session"
+            )
+        if not verify_password(payload.current_password, row["password_hash"]):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST, detail="Current password is incorrect"
+            )
+        new_hash = hash_password(payload.new_password)
+        conn.execute("UPDATE users SET password_hash = ? WHERE id = ?", (new_hash, user_id))
+        conn.execute(
+            "DELETE FROM sessions WHERE user_id = ? AND token_hash != ?",
+            (user_id, _hash_token(current_token) if current_token else ""),
+        )
+        conn.commit()
+    return {"status": "ok"}
 
 
 @auth_router.get("/me")

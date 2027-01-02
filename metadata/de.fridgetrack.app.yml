@@ -3,7 +3,7 @@ Categories:
   - House & Home
 License: MIT
 AuthorName: Nio
-AuthorEmail: TODO
+AuthorEmail: github.bridged424@passmail.com
 WebSite: https://github.com/Nio20-max/FridgeTrack
 AuthorWebSite: https://github.com/Nio20-max
 SourceCode: https://github.com/Nio20-max/FridgeTrack
@@ -11,8 +11,7 @@ IssueTracker: https://github.com/Nio20-max/FridgeTrack/issues
 Changelog: https://github.com/Nio20-max/FridgeTrack/releases
 RepoType: git
 Repo: https://github.com/Nio20-max/FridgeTrack
-Binaries:
-  - https://github.com/Nio20-max/FridgeTrack/releases/download/v2.5.0-6/FridgeTrack.apk
+Binaries: https://github.com/Nio20-max/FridgeTrack/releases/download/v%v-%c/FridgeTrack.apk
 AllowedAPKSigningKeys:
   # SHA-256 fingerprint of the release signing cert (lowercase hex, 64 chars):
   #   keytool -list -v -keystore /etc/nixos/secrets/fridgetrack-release.keystore -alias fridgetrack
@@ -25,12 +24,12 @@ AllowedAPKSigningKeys:
 Builds:
   - versionName: 2.5.0
     versionCode: 6
-    commit: TODO_COMMIT_SHA_OF_TAG_v2.5.0-6
-    subdir: app
+    commit: 76db903ac73757a4d6cf4dfb4aeed1a442936192
+    subdir: android/app
     gradle:
       - yes
     output: build/outputs/apk/release/app-release-unsigned.apk
-AutoUpdateMode: Version
+AutoUpdateMode: Version v%v-%c
 UpdateCheckMode: Tags
 CurrentVersion: 2.5.0
 CurrentVersionCode: 6

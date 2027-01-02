@@ -4,10 +4,6 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-fun requiredEnv(name: String): String =
-    System.getenv(name)?.takeIf { it.isNotBlank() }
-        ?: throw GradleException("Missing required release-signing environment variable: $name")
-
 // AGP 8.11 embeds an encrypted "SDK dependency info" blob (APK signing-block ID
 // 0x504b4453) into signed APKs by default. Its Tink hybrid encryption uses an
 // ephemeral random key on every run, so two clean builds of identical sources
@@ -44,12 +40,10 @@ android {
         create("release") {
             val keystorePath = System.getenv("FRIDGETRACK_KEYSTORE")
                 ?: "/etc/nixos/secrets/fridgetrack-release.keystore"
-            storeFile = file(keystorePath).also {
-                if (!it.isFile) throw GradleException("Release keystore not found at ${it.absolutePath} (set FRIDGETRACK_KEYSTORE)")
-            }
-            storePassword = requiredEnv("FRIDGETRACK_KEYSTORE_PASSWORD")
+            storeFile = file(keystorePath)
+            storePassword = System.getenv("FRIDGETRACK_KEYSTORE_PASSWORD")
             keyAlias = System.getenv("FRIDGETRACK_KEY_ALIAS")?.takeIf { it.isNotBlank() } ?: "fridgetrack"
-            keyPassword = requiredEnv("FRIDGETRACK_KEY_PASSWORD")
+            keyPassword = System.getenv("FRIDGETRACK_KEY_PASSWORD")
             enableV1Signing = false
             enableV2Signing = true
             enableV3Signing = true
@@ -59,7 +53,14 @@ android {
     buildTypes {
         release {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("release")
+            // F-Droid builds unsigned release APKs with ./gradlew assembleRelease and no
+            // maintainer secrets. Attach the release signing config only when signing is
+            // explicitly requested (release.yml/ci exports FRIDGETRACK_KEYSTORE).
+            val wantsSignedRelease = System.getenv("FRIDGETRACK_KEYSTORE") != null ||
+                project.findProperty("fridgetrack.signRelease") == "true"
+            if (wantsSignedRelease) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -80,6 +81,34 @@ android {
     packaging {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
+        }
+    }
+}
+
+fun requiredReleaseSigningEnv(name: String): String =
+    System.getenv(name)?.takeIf { it.isNotBlank() }
+        ?: throw GradleException("Missing required release-signing environment variable: $name")
+
+gradle.taskGraph.whenReady {
+    // Fail closed only when release signing was requested. Unsigned F-Droid builds
+    // (assembleRelease without FRIDGETRACK_KEYSTORE) must succeed without secrets.
+    val wantsSignedRelease = System.getenv("FRIDGETRACK_KEYSTORE") != null ||
+        project.findProperty("fridgetrack.signRelease") == "true"
+    val wantsRelease = wantsSignedRelease && allTasks.any { task ->
+        task.project == project && task.name.contains("Release", ignoreCase = true)
+    }
+    if (wantsRelease) {
+        val keystorePath = System.getenv("FRIDGETRACK_KEYSTORE")
+            ?: "/etc/nixos/secrets/fridgetrack-release.keystore"
+        val keystore = file(keystorePath)
+        if (!keystore.isFile) {
+            throw GradleException("Release keystore not found at ${keystore.absolutePath} (set FRIDGETRACK_KEYSTORE)")
+        }
+        requiredReleaseSigningEnv("FRIDGETRACK_KEYSTORE_PASSWORD")
+        requiredReleaseSigningEnv("FRIDGETRACK_KEY_PASSWORD")
+        val alias = System.getenv("FRIDGETRACK_KEY_ALIAS")
+        if (alias != null && alias.isBlank()) {
+            throw GradleException("Missing required release-signing environment variable: FRIDGETRACK_KEY_ALIAS")
         }
     }
 }
@@ -120,6 +149,9 @@ dependencies {
 
     // Networking
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20250517")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
     debugImplementation("androidx.compose.ui:ui-test-manifest")

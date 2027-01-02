@@ -1,5 +1,9 @@
 package de.fridgetrack.app.data
 
+import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
+import de.fridgetrack.app.BuildConfig
 import de.fridgetrack.app.model.InventoryItem
 import de.fridgetrack.app.model.MealPlanEntry
 import de.fridgetrack.app.model.MealType
@@ -174,7 +178,12 @@ class FridgeApiClient(
     ): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
             val cleanUrl = requireSecureBase(baseUrl)
-            val builder = buildRequest("$cleanUrl$path", token)
+            // An absolute loginEndpoint (or other absolute path) must be used as-is;
+            // never prepend the base URL a second time.
+            val fullUrl = if (path.startsWith("http://", ignoreCase = true) ||
+                path.startsWith("https://", ignoreCase = true)
+            ) path else "$cleanUrl$path"
+            val builder = buildRequest(fullUrl, token)
             val body = payload?.toString()?.toRequestBody(jsonMediaType)
             val request = when (method) {
                 "GET" -> builder.get().build()
@@ -204,6 +213,18 @@ class FridgeApiClient(
         return JSONArray()
     }
 
+    /** org.json's optString turns JSON null into the literal "null"; never leak that into UI state. */
+    private fun JSONObject.optStringOrEmpty(key: String): String =
+        if (isNull(key)) "" else optString(key, "")
+
+    private fun JSONObject.optStringOr(key: String, fallback: String): String =
+        if (isNull(key)) fallback else optString(key, fallback)
+
+    private fun JSONObject.optStringOrNested(key: String, nestedKey: String, fallback: String): String {
+        val primary = if (isNull(key)) "" else optString(key, "")
+        return primary.ifBlank { optStringOr(nestedKey, fallback) }
+    }
+
     // -----------------------------------------------------------------------
     // Generic HTTP helpers (v1 compatible)
     // -----------------------------------------------------------------------
@@ -217,7 +238,7 @@ class FridgeApiClient(
 
     /**
      * Probes GET /api/auth/config to discover whether the configured backend
-     * requires interactive login (hosted tier).
+     * requires interactive login (self-hosted auth-required server).
      *
      * Missing endpoint / 404 (self-hosted legacy backend), network errors or
      * malformed responses all resolve to authRequired=false so self-hosted
@@ -340,6 +361,33 @@ class FridgeApiClient(
         path: String
     ): Result<String> = execute(baseUrl, token, "DELETE", path)
 
+    /** Registers a new account in accounts auth mode and returns the session token. */
+    suspend fun registerAccount(
+        baseUrl: String,
+        username: String,
+        password: String
+    ): Result<String> = post(
+        baseUrl, "", "/api/auth/register",
+        JSONObject().apply {
+            put("username", username.trim())
+            put("password", password)
+        }
+    ).map { body ->
+        val obj = runCatching { JSONObject(body.trim()) }.getOrNull()
+            ?: error("Ungültige Antwort vom Server")
+        val token = listOf("token", "access_token", "session_token")
+            .mapNotNull { obj.optString(it, "").takeIf { v -> v.isNotBlank() && v != "null" } }
+            .firstOrNull()
+            ?: error("Kein Session-Token in der Antwort")
+        token
+    }
+
+    suspend fun deleteInventoryItem(baseUrl: String, token: String, id: String): Result<String> =
+        delete(baseUrl, token, "/api/items/$id")
+
+    suspend fun deleteReceipt(baseUrl: String, token: String, id: String): Result<String> =
+        delete(baseUrl, token, "/api/receipts/$id")
+
     // -----------------------------------------------------------------------
     // Parsers
     // -----------------------------------------------------------------------
@@ -348,27 +396,27 @@ class FridgeApiClient(
         val arr = asArray(body, "items", "data")
         for (i in 0 until arr.length()) {
             val obj = arr.getJSONObject(i)
-            val locStr = obj.optString("location", "fridge").uppercase()
+            val locStr = obj.optStringOr("location", "fridge").uppercase()
             val loc = when {
                 locStr.contains("GEFRIER") || locStr.contains("FREEZ") -> StorageLocation.GEFRIERFACH
                 locStr.contains("VORRAT") || locStr.contains("PANTRY") -> StorageLocation.VORRAT
                 locStr.contains("HOUSEHOLD") || locStr.contains("HAUSHALT") || locStr.contains("BAD") -> StorageLocation.HOUSEHOLD
                 else -> StorageLocation.KUEHLSCHRANK
             }
-            val expStr = if (obj.isNull("expiry_date")) "" else obj.optString("expiry_date", "").trim()
+            val expStr = obj.optStringOrEmpty("expiry_date").trim()
             val daysUntilExpiry = if (expStr.isBlank() || expStr == "null") 30 else runCatching {
                 ChronoUnit.DAYS.between(LocalDate.now(), LocalDate.parse(expStr.take(10))).toInt()
             }.getOrDefault(30)
             add(
                 InventoryItem(
-                    id = obj.optString("id", "api-$i"),
-                    name = obj.optString("name", "Artikel"),
-                    category = obj.optString("category", "Sonstiges"),
+                    id = obj.optStringOr("id", "api-$i"),
+                    name = obj.optStringOr("name", "Artikel"),
+                    category = obj.optStringOr("category", "Sonstiges"),
                     location = loc,
                     quantity = obj.optInt("quantity", 1),
-                    unit = obj.optString("unit", "Stk"),
+                    unit = obj.optStringOr("unit", "Stk"),
                     daysUntilExpiry = daysUntilExpiry,
-                    barcode = obj.optString("barcode").takeIf { it.isNotBlank() && it != "null" },
+                    barcode = obj.optStringOrEmpty("barcode").takeIf { it.isNotBlank() && it != "null" },
                     isFavorite = obj.optBoolean("is_favorite", false) || obj.optInt("is_favorite", 0) == 1,
                     minQuantity = obj.optInt("min_quantity", 0).coerceAtLeast(0)
                 )
@@ -379,50 +427,52 @@ class FridgeApiClient(
     fun parseRecipes(body: String): List<Recipe> = buildList {
         val arr = asArray(body, "recipes", "items", "data")
         for (i in 0 until arr.length()) {
-            val obj = arr.getJSONObject(i)
-            val ingredients = buildList<RecipeIngredient> {
-                val ingArr = obj.optJSONArray("ingredients") ?: JSONArray()
-                for (j in 0 until ingArr.length()) {
-                    val ing = ingArr.getJSONObject(j)
-                    val qty = runCatching { ing.optDouble("quantity", 1.0) }.getOrDefault(1.0)
-                    val unit = ing.optString("unit", "Stk")
-                    val amountText = formatAmount(qty, unit)
-                    add(
-                        RecipeIngredient(
-                            name = ing.optString("name", "Zutat"),
-                            amount = amountText,
-                            inStock = ing.optBoolean("in_stock", false),
-                            quantity = qty,
-                            unit = unit
-                        )
-                    )
-                }
-            }
-            val instructions = obj.optString("instructions", "")
-                .takeIf { it.isNotBlank() }
-                ?: obj.optString("steps", "")
-            val expiringIngredients = buildList {
-                val arr = obj.optJSONArray("expiring_ingredients") ?: JSONArray()
-                for (k in 0 until arr.length()) {
-                    val value = arr.opt(k)?.toString()?.trim().orEmpty()
-                    if (value.isNotBlank() && value != "null") add(value)
-                }
-            }
-            add(
-                Recipe(
-                    id = obj.optString("id", "rec-$i"),
-                    title = obj.optString("name", obj.optString("title", "Rezept")),
-                    durationMinutes = obj.optInt("prep_minutes", obj.optInt("duration_minutes", 20)) +
-                        obj.optInt("cook_minutes", 0),
-                    servings = obj.optInt("servings", 2).coerceAtLeast(1),
-                    ingredients = ingredients,
-                    instructions = instructions,
-                    description = obj.optString("description", ""),
-                    expiringMatchCount = obj.optInt("expiring_match_count", 0).coerceAtLeast(0),
-                    expiringIngredients = expiringIngredients
-                )
-            )
+            add(parseRecipe(arr.getJSONObject(i), i))
         }
+    }
+
+    /** Parses a single recipe object (e.g. POST /api/recipes response from serialize_recipe_row). */
+    private fun parseRecipe(obj: JSONObject, index: Int = 0): Recipe {
+        val ingredients = buildList<RecipeIngredient> {
+            val ingArr = obj.optJSONArray("ingredients") ?: JSONArray()
+            for (j in 0 until ingArr.length()) {
+                val ing = ingArr.getJSONObject(j)
+                val qty = runCatching { ing.optDouble("quantity", 1.0) }.getOrDefault(1.0)
+                val unit = ing.optStringOr("unit", "Stk")
+                val amountText = formatAmount(qty, unit)
+                add(
+                    RecipeIngredient(
+                        name = ing.optStringOr("name", "Zutat"),
+                        amount = amountText,
+                        inStock = ing.optBoolean("in_stock", false),
+                        quantity = qty,
+                        unit = unit
+                    )
+                )
+            }
+        }
+        val instructions = obj.optStringOrEmpty("instructions")
+            .takeIf { it.isNotBlank() }
+            ?: obj.optStringOrEmpty("steps")
+        val expiringIngredients = buildList {
+            val arr = obj.optJSONArray("expiring_ingredients") ?: JSONArray()
+            for (k in 0 until arr.length()) {
+                val value = arr.opt(k)?.toString()?.trim().orEmpty()
+                if (value.isNotBlank() && value != "null") add(value)
+            }
+        }
+        return Recipe(
+            id = obj.optStringOr("id", "rec-$index"),
+            title = obj.optStringOrNested("name", "title", "Rezept"),
+            durationMinutes = obj.optInt("prep_minutes", obj.optInt("duration_minutes", 20)) +
+                obj.optInt("cook_minutes", 0),
+            servings = obj.optInt("servings", 2).coerceAtLeast(1),
+            ingredients = ingredients,
+            instructions = instructions,
+            description = obj.optStringOrEmpty("description"),
+            expiringMatchCount = obj.optInt("expiring_match_count", 0).coerceAtLeast(0),
+            expiringIngredients = expiringIngredients
+        )
     }
 
     fun parseShopping(body: String): List<ShoppingItem> = buildList {
@@ -431,11 +481,11 @@ class FridgeApiClient(
             val obj = arr.getJSONObject(i)
             add(
                 ShoppingItem(
-                    id = obj.optString("id", "shop-$i"),
-                    name = obj.optString("name", "Artikel"),
-                    category = obj.optString("category", "Sonstiges"),
+                    id = obj.optStringOr("id", "shop-$i"),
+                    name = obj.optStringOr("name", "Artikel"),
+                    category = obj.optStringOr("category", "Sonstiges"),
                     quantity = obj.optInt("quantity", 1),
-                    unit = obj.optString("unit", "Stk"),
+                    unit = obj.optStringOr("unit", "Stk"),
                     checked = obj.optBoolean("checked", false) || obj.optInt("checked", 0) == 1
                 )
             )
@@ -446,11 +496,11 @@ class FridgeApiClient(
         val arr = asArray(body, "entries", "items", "meal_plan", "plan", "data")
         for (i in 0 until arr.length()) {
             val obj = arr.getJSONObject(i)
-            val date = runCatching {
-                LocalDate.parse(
-                    obj.optString("plan_date", obj.optString("date", obj.optString("day", LocalDate.now().toString()))).take(10)
-                )
-            }.getOrDefault(LocalDate.now())
+            val rawDate = listOf("plan_date", "date", "day").firstNotNullOfOrNull { key ->
+                obj.optStringOrEmpty(key).takeIf { it.isNotBlank() }
+            } ?: LocalDate.now().toString()
+            val date = runCatching { LocalDate.parse(rawDate.take(10)) }
+                .getOrDefault(LocalDate.now())
             val recipeIdObj = obj.opt("recipe_id")
             val recipeId = when {
                 recipeIdObj == null || recipeIdObj === JSONObject.NULL -> null
@@ -458,12 +508,14 @@ class FridgeApiClient(
             }
             add(
                 MealPlanEntry(
-                    id = obj.optString("id", "plan-$i"),
+                    id = obj.optStringOr("id", "plan-$i"),
                     date = date,
-                    mealType = MealType.fromApi(obj.optString("meal_type", obj.optString("meal", "dinner"))),
+                    mealType = MealType.fromApi(
+                        obj.optStringOrNested("meal_type", "meal", "dinner")
+                    ),
                     recipeId = recipeId,
-                    title = obj.optString("custom_title", "").ifBlank {
-                        obj.optString("title", obj.optString("recipe_name", "Mahlzeit"))
+                    title = obj.optStringOrEmpty("custom_title").ifBlank {
+                        obj.optStringOrNested("title", "recipe_name", "Mahlzeit")
                     },
                     servings = obj.optInt("servings", 2).coerceAtLeast(1)
                 )
@@ -482,24 +534,24 @@ class FridgeApiClient(
                     val cents = io.optInt("price_cents", 0)
                     add(
                         ReceiptLineItem(
-                            name = io.optString("name", "Artikel"),
-                            category = io.optString("category", "Sonstiges"),
-                            priceEur = if (io.has("price_cents")) cents / 100.0
+                            name = io.optStringOr("name", "Artikel"),
+                            category = io.optStringOr("category", "Sonstiges"),
+                            priceEur = if (io.has("price_cents") && !io.isNull("price_cents")) cents / 100.0
                             else io.optDouble("price_eur", 0.0)
                         )
                     )
                 }
             }
-            val totalEur = if (obj.has("total_cents")) obj.optInt("total_cents", 0) / 100.0
+            val totalEur = if (obj.has("total_cents") && !obj.isNull("total_cents")) obj.optInt("total_cents", 0) / 100.0
             else obj.optDouble("total_eur", 0.0)
-            val rawDate = obj.optString("receipt_date", obj.optString("date_label", "")).take(10)
+            val rawDate = obj.optStringOrNested("receipt_date", "date_label", "").take(10)
             val dateLabel = runCatching {
                 LocalDate.parse(rawDate).format(DateTimeFormatter.ofPattern("dd.MM.yyyy"))
             }.getOrDefault(rawDate.ifBlank { LocalDate.now().format(DateTimeFormatter.ofPattern("dd.MM.yyyy")) })
             add(
                 Receipt(
-                    id = obj.optString("id", "rcpt-$i"),
-                    store = obj.optString("store", "Supermarkt"),
+                    id = obj.optStringOr("id", "rcpt-$i"),
+                    store = obj.optStringOr("store", "Supermarkt"),
                     dateLabel = dateLabel,
                     totalEur = totalEur,
                     items = items
@@ -689,7 +741,10 @@ class FridgeApiClient(
         put("name", draft.title.trim())
         put("description", draft.description.trim())
         put("servings", draft.servings.coerceAtLeast(1))
-        put("prep_minutes", (draft.prepMinutes + draft.cookMinutes).coerceAtLeast(0))
+        // Send both explicitly: the server computes duration as prep + cook, so
+        // folding cook into prep double-counts cook time when editing a recipe.
+        put("prep_minutes", draft.prepMinutes.coerceAtLeast(0))
+        put("cook_minutes", draft.cookMinutes.coerceAtLeast(0))
         put("instructions", draft.instructions.trim())
         put("ingredients", JSONArray().apply {
             draft.ingredients.filter { it.name.isNotBlank() }.forEach { ing ->
@@ -708,10 +763,26 @@ class FridgeApiClient(
         get(baseUrl, token, "/api/recipes").getOrNull()?.let { parseRecipes(it) }
 
     suspend fun createRecipe(baseUrl: String, token: String, draft: RecipeDraft): Result<Recipe> =
-        post(baseUrl, token, "/api/recipes", recipePayload(draft)).map { parseRecipes(it).firstOrNull() ?: error("Rezept nicht zurückgegeben") }
+        post(baseUrl, token, "/api/recipes", recipePayload(draft)).map { body ->
+            // POST /api/recipes returns a single serialized recipe object (serialize_recipe_row),
+            // not an array or {"recipes": [...]} wrapper.
+            val trimmed = body.trim()
+            if (trimmed.startsWith("{")) {
+                parseRecipe(JSONObject(trimmed))
+            } else {
+                parseRecipes(body).firstOrNull() ?: error("Rezept nicht zurückgegeben")
+            }
+        }
 
     suspend fun updateRecipe(baseUrl: String, token: String, id: String, draft: RecipeDraft): Result<Recipe> =
-        put(baseUrl, token, "/api/recipes/$id", recipePayload(draft)).map { parseRecipes(it).firstOrNull() ?: error("Rezept nicht zurückgegeben") }
+        put(baseUrl, token, "/api/recipes/$id", recipePayload(draft)).map { body ->
+            val trimmed = body.trim()
+            if (trimmed.startsWith("{")) {
+                parseRecipe(JSONObject(trimmed))
+            } else {
+                parseRecipes(body).firstOrNull() ?: error("Rezept nicht zurückgegeben")
+            }
+        }
 
     suspend fun deleteRecipe(baseUrl: String, token: String, id: String): Result<Unit> =
         delete(baseUrl, token, "/api/recipes/$id").map { }
@@ -752,12 +823,13 @@ class FridgeApiClient(
             recipeIdObj == null || recipeIdObj === JSONObject.NULL -> null
             else -> recipeIdObj.toString().toLongOrNull()
         }
+        val id = job.optLong("id", 0L).let { if (it > 0L) it else job.optLong("job_id", 0L) }
         return ImportJob(
-            id = job.optLong("id", 0),
-            status = job.optString("status", "queued"),
+            id = id,
+            status = job.optStringOr("status", "queued"),
             recipeId = recipeId,
-            recipeName = job.optString("recipe_name", job.optString("name", "")),
-            error = job.optString("error", job.optString("error_message", ""))
+            recipeName = job.optStringOrNested("recipe_name", "name", ""),
+            error = job.optStringOrNested("error", "error_message", "")
         )
     }
 
@@ -782,10 +854,10 @@ class FridgeApiClient(
             for (i in 0 until arr.length()) {
                 val io = arr.getJSONObject(i)
                 val qty = runCatching { io.optDouble("quantity", 1.0) }.getOrDefault(1.0)
-                val unit = io.optString("unit", "Stk")
+                val unit = io.optStringOr("unit", "Stk")
                 add(
                     RecipeIngredient(
-                        name = io.optString("name", ""),
+                        name = io.optStringOrEmpty("name"),
                         amount = formatAmount(qty, unit),
                         inStock = io.optBoolean("in_stock", false),
                         quantity = qty,
@@ -794,18 +866,22 @@ class FridgeApiClient(
                 )
             }
         }
-        val rawInstructions = obj.optString("instructions", "")
-        val steps = if (rawInstructions.isNotBlank()) {
-            obj.optJSONArray("steps")?.let { arr ->
-                (0 until arr.length()).joinToString("\n") { "${it + 1}. ${arr.getString(it)}" }
-            } ?: rawInstructions
-        } else ""
+        val rawInstructions = obj.optStringOrEmpty("instructions")
+        val steps: String = when {
+            rawInstructions.isNotBlank() -> rawInstructions
+            else -> obj.optJSONArray("steps")?.let { arr ->
+                (0 until arr.length()).mapNotNull { i ->
+                    val step = if (arr.isNull(i)) "" else arr.optString(i, "")
+                    if (step.isBlank() || step == "null") null else "${i + 1}. $step"
+                }.joinToString("\n")
+            }.orEmpty()
+        }
         return RecipeDraft(
-            title = obj.optString("name", obj.optString("title", "")),
+            title = obj.optStringOrNested("name", "title", ""),
             servings = obj.optInt("servings", 2).coerceAtLeast(1),
             prepMinutes = obj.optInt("prep_minutes", 20),
             cookMinutes = obj.optInt("cook_minutes", 0),
-            description = obj.optString("description", ""),
+            description = obj.optStringOrEmpty("description"),
             ingredients = ingredients,
             instructions = steps
         )
@@ -838,7 +914,14 @@ class FridgeApiClient(
             }
             put("servings", entry.servings)
         }
-    ).map { runCatching { parseMealPlan(it).firstOrNull() }.getOrDefault(entry)!! }
+    ).map { body ->
+        val trimmed = body.trim()
+        if (trimmed.startsWith("{")) {
+            parseMealPlan(trimmed).firstOrNull() ?: entry
+        } else {
+            parseMealPlan(body).firstOrNull() ?: entry
+        }
+    }
 
     suspend fun updateMealPlanEntry(
         baseUrl: String, token: String, entry: MealPlanEntry
@@ -865,10 +948,17 @@ class FridgeApiClient(
         token: String,
         start: LocalDate = LocalDate.now(),
         end: LocalDate = LocalDate.now().plusDays(7)
+    ): Result<Unit> = mealPlanToShopping(baseUrl, token, start.toString(), end.toString())
+
+    suspend fun mealPlanToShopping(
+        baseUrl: String,
+        token: String,
+        start: String?,
+        end: String?
     ): Result<Unit> =
         post(baseUrl, token, "/api/meal-plan/to-shopping", JSONObject().apply {
-            put("start", start.toString())
-            put("end", end.toString())
+            put("start", (start ?: LocalDate.now().toString()).take(10))
+            put("end", (end ?: LocalDate.now().plusDays(7).toString()).take(10))
         }).map { }
 
     suspend fun fetchReceipts(baseUrl: String, token: String): List<Receipt>? =
@@ -922,14 +1012,15 @@ class FridgeApiClient(
         )
     }
 
-    private fun parseGitHubRelease(body: String): AppRelease {
+    internal fun parseGitHubRelease(body: String): AppRelease {
         val obj = JSONObject(body.trim())
         val tag = obj.optString("tag_name", "").trim()
         val title = obj.optString("name", "").trim()
-        val versionName = tag.removePrefix("v").removePrefix("V").ifBlank { title }
+        val plainTag = tag.removePrefix("v").removePrefix("V")
+        val versionName = plainTag.replace(Regex("-\\d+$"), "").ifBlank { title }
         require(versionName.isNotBlank()) { "GitHub Release ohne Version" }
         val versionCode = run {
-            val plain = tag.removePrefix("v").removePrefix("V")
+            val plain = plainTag
             val trailingCode = Regex("(?:-|\bcode)(\\d+)$", RegexOption.IGNORE_CASE)
                 .find(tag)?.groupValues?.get(1)
             when {
@@ -950,18 +1041,19 @@ class FridgeApiClient(
         var sha256 = ""
         for (i in 0 until assets.length()) {
             val asset = assets.optJSONObject(i) ?: continue
-            val name = asset.optString("name", "")
+            // Exact release asset name only: ignore debug/other .apk assets and
+            // require a valid sha256:<64 hex> digest on the chosen asset.
+            val name = asset.optString("name", "").trim()
+            if (!name.equals(APK_ASSET_NAME, ignoreCase = true)) continue
             val downloadUrl = asset.optString("browser_download_url", "").trim()
-            if (name.endsWith(".apk", ignoreCase = true) && isSafeHttpsApkUrl(downloadUrl)) {
-                apkUrl = downloadUrl
-                val digest = asset.optString("digest", "").trim()
-                if (digest.startsWith("sha256:", ignoreCase = true)) {
-                    sha256 = digest.substring(7).lowercase()
-                }
-                break
-            }
+            if (!isSafeHttpsApkUrl(downloadUrl)) continue
+            val digest = normalizeSha256(asset.optString("digest", "").trim())
+            if (digest == null) continue
+            apkUrl = downloadUrl
+            sha256 = digest
+            break
         }
-        require(apkUrl.isNotBlank()) { "GitHub Release enthält keine APK-Asset" }
+        require(apkUrl.isNotBlank()) { "GitHub Release enthält keine gültige FridgeTrack.apk mit SHA-256-Digest" }
         return AppRelease(
             versionCode = versionCode,
             versionName = versionName,
@@ -975,10 +1067,16 @@ class FridgeApiClient(
     private fun isSafeHttpsApkUrl(url: String): Boolean {
         val parsed = runCatching { url.toHttpUrl() }.getOrNull() ?: return false
         if (!parsed.scheme.equals("https", ignoreCase = true)) return false
-        val host = parsed.host.lowercase()
+        return isAllowedApkHost(parsed.host)
+    }
+
+    /** Exact host allowlist; rejects look-alikes like release-assets.githubusercontent.com.evil.com. */
+    internal fun isAllowedApkHost(rawHost: String): Boolean {
+        val host = rawHost.trim().lowercase().removePrefix("[").removeSuffix("]").trimEnd('.')
         return host == GITHUB_DOWNLOAD_HOST ||
             host.endsWith(".$GITHUB_DOWNLOAD_HOST") ||
-            host == GITHUB_OBJECTS_HOST
+            host == GITHUB_OBJECTS_HOST ||
+            host == GITHUB_RELEASE_ASSETS_HOST
     }
 
     /** Resolves a relative apk_url (legacy /api/app/latest.apk) against the backend base URL. */
@@ -988,10 +1086,10 @@ class FridgeApiClient(
         if (trimmed.startsWith("https://", ignoreCase = true)) {
             // Absolute HTTPS URLs (e.g. GitHub release asset downloads) are used as-is,
             // but only from GitHub release hosts to avoid arbitrary redirect targets.
-            val host = runCatching { java.net.URI(trimmed).host }.getOrNull().orEmpty()
-            return if (host.equals(GITHUB_DOWNLOAD_HOST, ignoreCase = true) ||
-                host.endsWith(".$GITHUB_DOWNLOAD_HOST", ignoreCase = true) ||
-                host.equals(GITHUB_OBJECTS_HOST, ignoreCase = true)
+            val parsed = runCatching { trimmed.toHttpUrl() }.getOrNull()
+            return if (parsed != null &&
+                isSafeHttpsApkUrl(trimmed) &&
+                parsed.port == 443
             ) trimmed else ""
         }
         // Plain http:// absolute URLs are never accepted for APK downloads.
@@ -1051,14 +1149,20 @@ class FridgeApiClient(
                         if (!response.isSuccessful) error("HTTP ${response.code} beim APK-Download")
                         val body = response.body ?: error("Leere APK-Antwort")
                         val total = body.contentLength()
+                        require(total <= 0 || total <= MAX_APK_BYTES) {
+                            "APK-Download zu groß (> ${MAX_APK_BYTES / (1024 * 1024)} MB) – Installation abgebrochen"
+                        }
                         var downloaded = 0L
                         body.byteStream().use { input ->
                             FileOutputStream(destFile).use { output ->
                                 val buffer = ByteArray(8192)
                                 var read: Int
                                 while (input.read(buffer).also { read = it } != -1) {
-                                    output.write(buffer, 0, read)
                                     downloaded += read
+                                    require(downloaded <= MAX_APK_BYTES) {
+                                        "APK-Download zu groß (> ${MAX_APK_BYTES / (1024 * 1024)} MB) – Installation abgebrochen"
+                                    }
+                                    output.write(buffer, 0, read)
                                     if (total > 0) {
                                         val pct = ((downloaded * 100) / total).toInt().coerceIn(0, 100)
                                         withContext(Dispatchers.Main) { onProgress(pct) }
@@ -1086,7 +1190,7 @@ class FridgeApiClient(
         }
     }
 
-    private data class ApkOrigin(val scheme: String, val host: String, val port: Int)
+    data class ApkOrigin(val scheme: String, val host: String, val port: Int)
 
     private fun parseApkOrigin(rawUrl: String): ApkOrigin? {
         val parsed = runCatching { rawUrl.toHttpUrl() }.getOrNull() ?: return null
@@ -1094,17 +1198,18 @@ class FridgeApiClient(
     }
 
     /** Same-origin HTTPS redirects, or HTTPS redirects to GitHub release asset hosts. */
-    private fun isAllowedApkRedirectTarget(rawUrl: String, origin: ApkOrigin): Boolean {
+    internal fun isAllowedApkRedirectTarget(
+        rawUrl: String,
+        origin: ApkOrigin? = null
+    ): Boolean {
+        val effectiveOrigin = origin ?: parseApkOrigin(rawUrl) ?: return false
         val parsed = runCatching { rawUrl.toHttpUrl() }.getOrNull() ?: return false
         if (!parsed.scheme.equals("https", ignoreCase = true)) return false
-        if (origin.scheme.equals("https", ignoreCase = true) &&
-            parsed.host.equals(origin.host, ignoreCase = true) &&
-            parsed.port == origin.port
+        if (effectiveOrigin.scheme.equals("https", ignoreCase = true) &&
+            parsed.host.equals(effectiveOrigin.host, ignoreCase = true) &&
+            parsed.port == effectiveOrigin.port
         ) return true
-        val host = parsed.host.lowercase()
-        return host == GITHUB_DOWNLOAD_HOST ||
-            host.endsWith(".$GITHUB_DOWNLOAD_HOST") ||
-            host == GITHUB_OBJECTS_HOST
+        return parsed.port == 443 && isAllowedApkHost(parsed.host)
     }
 
     /** Extracts a lowercase 64-char hex digest from "sha256:<hex>" or plain hex. */
@@ -1132,8 +1237,53 @@ class FridgeApiClient(
             "https://api.github.com/repos/Nio20-max/FridgeTrack/releases/latest"
         private const val GITHUB_DOWNLOAD_HOST = "github.com"
         private const val GITHUB_OBJECTS_HOST = "objects.githubusercontent.com"
+        // Live GitHub release asset downloads 302 to this host (verified 2026-12-31).
+        private const val GITHUB_RELEASE_ASSETS_HOST = "release-assets.githubusercontent.com"
+        private const val APK_ASSET_NAME = "FridgeTrack.apk"
+        /** Pinned SHA-256 of the installed app's signing certificate (F-Droid / release keystore). */
+        const val PINNED_SIGNING_CERT_SHA256 =
+            "06b6ce388704de349c7c2204c3bec7590b66a86050e40c4c705378392452de31"
         private const val GITHUB_USER_AGENT = "FridgeTrack-Android/1.0"
         private const val MAX_APK_REDIRECTS = 5
+        private const val MAX_APK_BYTES = 150L * 1024L * 1024L
+
+        /**
+         * Runtime signing-certificate check before installing an update.
+         *
+         * Uses [PackageManager.getPackageArchiveInfo] with [PackageManager.GET_SIGNING_CERTIFICATES]
+         * on the downloaded APK and compares the SHA-256 of its certificate DER bytes with
+         * [PINNED_SIGNING_CERT_SHA256]. Prevents installing an APK from a different signing
+         * key (e.g. Play/F-Droid builds) which Android would reject as INSTALL_FAILED_UPDATE_INCOMPATIBLE.
+         */
+        fun verifyApkSigningCertificate(context: Context, apkFile: File): Boolean {
+            val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                PackageManager.GET_SIGNING_CERTIFICATES
+            } else {
+                @Suppress("DEPRECATION")
+                PackageManager.GET_SIGNATURES
+            }
+            val info = context.packageManager.getPackageArchiveInfo(apkFile.path, flags) ?: return false
+            if (info.packageName != context.packageName) return false
+            if (info.longVersionCode <= BuildConfig.VERSION_CODE) return false
+            val certBytes: List<ByteArray> = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val signingInfo = info.signingInfo ?: return false
+                // Only the current signing certificate is authoritative; historical
+                // rotated-out certs in signingCertificateHistory must never be accepted.
+                val certs = when {
+                    signingInfo.hasMultipleSigners() -> return false
+                    else -> signingInfo.apkContentsSigners
+                }
+                certs?.map { it.toByteArray() }.orEmpty()
+            } else {
+                @Suppress("DEPRECATION")
+                info.signatures?.map { it.toByteArray() }.orEmpty()
+            }
+            if (certBytes.size != 1) return false
+            val digest = MessageDigest.getInstance("SHA-256")
+            val certHash = digest.digest(certBytes.single())
+                .joinToString("") { "%02x".format(it) }
+            return certHash.equals(PINNED_SIGNING_CERT_SHA256, ignoreCase = true)
+        }
 
         fun formatAmount(qty: Double, unit: String): String {
             val number = if (qty == qty.toLong().toDouble()) qty.toLong().toString()

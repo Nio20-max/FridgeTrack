@@ -11,6 +11,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Login
 import androidx.compose.material3.Button
@@ -30,6 +31,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -101,7 +103,12 @@ fun LoginScreen(
         }
     }
 
-    Column(modifier = Modifier.fillMaxSize()) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .imePadding()
+            .navigationBarsPadding()
+    ) {
         TopAppBar(
             title = {
                 Text(
@@ -165,14 +172,17 @@ fun LoginScreen(
             Button(
                 onClick = { submit() },
                 enabled = !busy,
-                colors = ButtonDefaults.buttonColors(containerColor = FridgeColors.TealFresh),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = FridgeColors.TealFresh,
+                    contentColor = FridgeColors.onAccent
+                ),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 if (busy) {
                     CircularProgressIndicator(
                         modifier = Modifier.height(18.dp),
                         strokeWidth = 2.dp,
-                        color = androidx.compose.ui.graphics.Color.White
+                        color = FridgeColors.onAccent
                     )
                 } else {
                     Text(stringResource(R.string.login_button))

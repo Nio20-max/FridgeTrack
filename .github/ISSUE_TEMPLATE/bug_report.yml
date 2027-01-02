@@ -33,7 +33,7 @@ body:
       options:
         - "off (kein Login / no login)"
         - "token (geteiltes Bearer-Token)"
-        - "accounts (gehostete Konten / hosted accounts)"
+        - "accounts (optional self-hosted accounts mode)"
         - "Unbekannt / Not sure"
     validations:
       required: true

@@ -36,6 +36,7 @@ const state = {
   authMode: 'off',
   items: [],
   inventoryLoading: true,
+  expandedBatches: new Set(),
   inventoryLocation: 'all',
   inventoryExpiryFilter: 'all',
   inventoryFavoritesOnly: false,
@@ -48,6 +49,7 @@ const state = {
 
   recipes: [],
   recipesLoading: true,
+  recipeSearch: '',
   useLeftovers: false,
   detailRecipeId: null,
   detailServings: 2,
@@ -56,6 +58,7 @@ const state = {
   scanMode: 'in',
   scanHistory: loadScanHistory(),
   cameraRunning: false,
+  cameraStarting: false,
   html5QrScanner: null,
   lastCameraCode: '',
   lastCameraAt: 0,
@@ -67,6 +70,7 @@ const state = {
   receipts: [],
   expensesSummary: null,
   expensesLoading: true,
+  expensesError: null,
 
   confirmAction: null,
   theme: document.documentElement.dataset.theme || 'system',
@@ -170,7 +174,9 @@ function addDaysToDate(date, days) {
 
 function daysUntil(isoDate) {
   if (!isoDate) return null;
-  const target = new Date(String(isoDate).slice(0, 10));
+  // Parse YYYY-MM-DD as a local date, not UTC midnight (which shifts the day in negative timezones).
+  const m = String(isoDate).trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  const target = m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])) : new Date(String(isoDate));
   if (Number.isNaN(target.getTime())) return null;
   const now = new Date();
   const startToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
@@ -208,6 +214,25 @@ function showToast(message, variant = 'info') {
   setTimeout(() => el.remove(), 3800);
 }
 
+/* Persistent, dismissible inline alerts (toasts vanish after 3.8s and are easy to miss). */
+function showInlineAlert(box, message, variant = 'danger') {
+  if (!box) return;
+  const text = $('.inline-alert-text', box);
+  if (text) text.textContent = message;
+  else box.textContent = message;
+  box.classList.toggle('danger', variant === 'danger');
+  box.hidden = false;
+}
+
+function clearInlineAlert(box) {
+  if (!box) return;
+  const text = $('.inline-alert-text', box);
+  if (text) text.textContent = '';
+  else box.textContent = '';
+  box.classList.remove('danger');
+  box.hidden = true;
+}
+
 function setConnectionStatus(online, errorText = '') {
   const banner = $('#api-banner');
   const bannerText = $('#api-banner-text');
@@ -215,6 +240,60 @@ function setConnectionStatus(online, errorText = '') {
     banner.hidden = online;
     if (!online && bannerText && errorText) bannerText.textContent = errorText;
   }
+}
+
+/* ==================== Auth helpers (module scope, used by apiFetch) ==================== */
+
+function setAuthToken(tok) {
+  state.authToken = tok || '';
+  try {
+    if (tok) sessionStorage.setItem(AUTH_TOKEN_KEY, tok);
+    else sessionStorage.removeItem(AUTH_TOKEN_KEY);
+  } catch { /* storage unavailable */ }
+}
+
+function clearAuthToken() {
+  setAuthToken('');
+  state.authUser = null;
+}
+
+function isTokenAuthMode() {
+  const mode = state.authConfig?.auth_mode || state.authConfig?.mode || 'off';
+  return Boolean(state.authConfig?.auth_required) && mode === 'token';
+}
+
+function isAccountsAuthMode() {
+  const mode = state.authConfig?.auth_mode || state.authConfig?.mode || 'off';
+  return Boolean(state.authConfig?.auth_required) && mode === 'accounts';
+}
+
+function getAppShell() {
+  return document.querySelector('.app-shell');
+}
+
+function showAuthOverlay() {
+  const o = document.getElementById('auth-overlay');
+  const shell = getAppShell();
+  if (shell) shell.inert = true;
+  if (o) o.hidden = false;
+  updateLogoutVisibility();
+  const firstInput = isTokenAuthMode()
+    ? document.getElementById('auth-token')
+    : document.getElementById('auth-username');
+  if (firstInput) requestAnimationFrame(() => firstInput.focus());
+}
+
+function hideAuthOverlay() {
+  const o = document.getElementById('auth-overlay');
+  const shell = getAppShell();
+  if (shell) shell.inert = false;
+  if (o) o.hidden = true;
+  updateLogoutVisibility();
+}
+
+function updateLogoutVisibility() {
+  const authed = isAccountsAuthMode() && !!state.authToken;
+  document.querySelectorAll('#btn-logout, [data-logout]').forEach((lb) => { lb.hidden = !authed; });
 }
 
 async function apiFetch(path, options = {}) {
@@ -308,6 +387,7 @@ function switchTab(tab) {
     const active = btn.dataset.tab === tab;
     btn.classList.toggle('active', active);
     btn.setAttribute('aria-selected', String(active));
+    btn.tabIndex = active ? 0 : -1;
   });
   $$('.view').forEach((section) => {
     const isMatch = section.id === `view-${tab}`;
@@ -499,11 +579,12 @@ function renderInventory() {
       .filter((b) => b.expiry_date)
       .map((b) => getExpiryStatus(b.expiry_date))
       .sort((a, b) => (a.key === 'expired' ? -2 : a.key === 'expiring' ? -1 : 0) - (b.key === 'expired' ? -2 : b.key === 'expiring' ? -1 : 0))[0] || soonestSt;
-    const batchId = `batches-${escapeHtml(String(batches.map((b) => b.id).join('-')))}`;
     const groupIdentity = (batches[0].barcode && batches[0].barcode.trim())
       ? `bc:${batches[0].barcode.trim()}`
       : `nm:${String(first.name || '').trim().toLowerCase()}`;
     const groupKey = `${groupIdentity}|loc:${String(first.location || '').trim().toLowerCase()}`;
+    const batchId = `batches-${escapeHtml(String(batches.map((b) => b.id).join('-')))}`;
+    const batchExpanded = state.expandedBatches.has(groupKey);
 
     const isGroupFavorite = batches.some((b) => b.is_favorite);
     const groupMinStock = Math.max(0, ...batches.map((b) => b.min_quantity));
@@ -534,11 +615,11 @@ function renderInventory() {
             <span class="group-total-val">${qtyLabel}</span>
             <span class="muted-text">Gesamt</span>
           </div>
-          <button type="button" class="btn btn-sm btn-secondary" data-toggle-batches="${batchId}" aria-expanded="false" aria-controls="${batchId}">
-            Chargen anzeigen ▾
+          <button type="button" class="btn btn-sm btn-secondary" data-toggle-batches="${batchId}" data-batch-group="${escapeHtml(groupKey)}" aria-expanded="${batchExpanded}" aria-controls="${batchId}">
+            ${batchExpanded ? 'Chargen verbergen ▴' : 'Chargen anzeigen ▾'}
           </button>
         </div>
-        <div class="batch-list" id="${batchId}" hidden>
+        <div class="batch-list" id="${batchId}" ${batchExpanded ? '' : 'hidden'}>
           ${batches.map((b) => renderBatchRow(b, true)).join('')}
         </div>
       </article>`;
@@ -559,6 +640,7 @@ async function adjustItemQuantity(id, delta) {
       else if (res && res.item && res.item.quantity !== undefined) item.quantity = Number(res.item.quantity);
       else item.quantity = Math.max(0, Math.round(item.quantity + delta));
       renderInventory();
+      if (res && res.added_to_shopping) loadShopping();
     }
     loadRecipes();
   } catch (err) {
@@ -566,16 +648,31 @@ async function adjustItemQuantity(id, delta) {
   }
 }
 
+function getItemGroupBatches(item) {
+  const identity = (item.barcode && item.barcode.trim())
+    ? `bc:${item.barcode.trim()}`
+    : `nm:${String(item.name || '').trim().toLowerCase()}`;
+  const key = `${identity}|loc:${String(item.location || '').trim().toLowerCase()}`;
+  return state.items.filter((other) => {
+    const otherIdentity = (other.barcode && other.barcode.trim())
+      ? `bc:${other.barcode.trim()}`
+      : `nm:${String(other.name || '').trim().toLowerCase()}`;
+    return `${otherIdentity}|loc:${String(other.location || '').trim().toLowerCase()}` === key;
+  });
+}
+
 async function toggleItemFavorite(id) {
   const item = state.items.find((i) => String(i.id) === String(id));
   if (!item) return;
-  const nextFavorite = !item.is_favorite;
+  const batches = getItemGroupBatches(item);
+  const isGroupFavorite = batches.some((b) => b.is_favorite);
+  const nextFavorite = !isGroupFavorite;
   try {
-    await apiFetch(`/items/${encodeURIComponent(id)}`, {
+    await Promise.all(batches.map((b) => apiFetch(`/items/${encodeURIComponent(b.id)}`, {
       method: 'PUT',
       body: JSON.stringify({ is_favorite: nextFavorite }),
-    });
-    item.is_favorite = nextFavorite;
+    })));
+    batches.forEach((b) => { b.is_favorite = nextFavorite; });
     renderInventory();
     showToast(nextFavorite ? `★ ${item.name} als Favorit markiert.` : `Favorit für ${item.name} entfernt.`);
   } catch (err) {
@@ -776,7 +873,11 @@ window.openMealModal = function openMealModal(entry = null, presetDate = null, p
   $('#meal-text').value = entry && !entry.recipe_id ? entry.title : '';
   setMealServings(entry ? entry.servings : 2);
   syncMealTitleFromRecipe();
-  if (entry && entry.recipe_id) $('#meal-text').value = entry.title;
+  if (entry && entry.recipe_id) {
+    // Restore the planned serving count after syncMealTitleFromRecipe() applies the recipe default.
+    setMealServings(entry.servings);
+    $('#meal-text').value = entry.title;
+  }
   $('#btn-delete-meal').hidden = !entry;
   $('#modal-meal-title').textContent = entry ? 'Mahlzeit bearbeiten' : 'Mahlzeit planen';
   openModal('modal-meal');
@@ -832,7 +933,14 @@ async function handleDeleteMeal() {
   }
 }
 
+let mealPlanToShoppingInFlight = false;
+
 async function handleMealPlanToShopping() {
+  if (mealPlanToShoppingInFlight) return;
+  const btn = $('#btn-mealplan-to-shopping');
+  const originalHtml = btn?.innerHTML;
+  mealPlanToShoppingInFlight = true;
+  if (btn) { btn.disabled = true; btn.textContent = 'Erstelle…'; }
   const start = isoFromDate(state.mealWeekStart);
   const end = isoFromDate(addDaysToDate(state.mealWeekStart, 6));
   try {
@@ -844,6 +952,9 @@ async function handleMealPlanToShopping() {
     await loadShopping();
   } catch (err) {
     showToast(`Wocheneinkauf fehlgeschlagen: ${err.message}`, 'danger');
+  } finally {
+    mealPlanToShoppingInFlight = false;
+    if (btn && originalHtml !== undefined) { btn.disabled = false; btn.innerHTML = originalHtml; }
   }
 }
 
@@ -938,11 +1049,28 @@ function renderRecipes() {
     countBadge.hidden = leftoversCount === 0;
   }
 
-  const recipesToRender = state.useLeftovers
-    ? [...state.recipes].sort((a, b) =>
+  const query = state.recipeSearch.trim().toLowerCase();
+  const filteredRecipes = state.recipes.filter((recipe) => {
+    if (!query) return true;
+    const hay = `${recipe.title} ${recipe.description} ${recipe.ingredients.map((i) => i.name).join(' ')} ${recipe.instructions} ${recipe.steps.join(' ')}`.toLowerCase();
+    return hay.includes(query);
+  });
+
+  if (filteredRecipes.length === 0 && query) {
+    container.innerHTML = `
+      <div class="empty-state">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+        <h3>Keine passenden Rezepte</h3>
+        <p>Für „${escapeHtml(state.recipeSearch.trim())}“ wurde kein Rezept gefunden.</p>
+      </div>`;
+    return;
+  }
+
+  const recipesToRender = (state.useLeftovers
+    ? [...filteredRecipes].sort((a, b) =>
         (b.expiring_match_count - a.expiring_match_count) ||
         (b.match_percentage - a.match_percentage))
-    : state.recipes;
+    : filteredRecipes);
 
   container.innerHTML = recipesToRender.map((recipe) => {
     const pct = recipe.match_percentage;
@@ -961,7 +1089,7 @@ function renderRecipes() {
     const safeImageUrl = safeRecipeUrl(recipe.image_url);
     const safeSourceUrl = safeRecipeUrl(recipe.source_url);
     const cover = safeImageUrl
-      ? `<img src="${escapeHtml(safeImageUrl)}" alt="${escapeHtml(recipe.title)}" loading="lazy" data-remove-on-error data-mark-parent-failed>`
+      ? `<img src="${escapeHtml(safeImageUrl)}" alt="${escapeHtml(recipe.title)}" loading="lazy" referrerpolicy="no-referrer" data-remove-on-error data-mark-parent-failed>`
       : `<div class="recipe-cover-placeholder"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 2v7c0 1.1.9 2 2 2h4a2 2 0 0 0 2-2V2"/><path d="M7 2v20"/><path d="M21 15V2a5 5 0 0 0-5 5v6c0 1.1.9 2 2 2h3Zm0 0v7"/></svg></div>`;
     return `
       <article class="card recipe-card ${state.useLeftovers && expiringCount > 0 ? 'leftovers-highlight' : ''}" data-open-recipe="${escapeHtml(recipe.id)}" tabindex="0" role="button" aria-label="${escapeHtml(recipe.title)} öffnen">
@@ -1052,7 +1180,7 @@ function renderRecipeDetail() {
   const safeImageUrl = safeRecipeUrl(recipe.image_url);
   const safeSourceUrl = safeRecipeUrl(recipe.source_url);
   body.innerHTML = `
-    ${safeImageUrl ? `<div class="detail-hero"><img src="${escapeHtml(safeImageUrl)}" alt="${escapeHtml(recipe.title)}" data-remove-on-error></div>` : ''}
+    ${safeImageUrl ? `<div class="detail-hero"><img src="${escapeHtml(safeImageUrl)}" alt="${escapeHtml(recipe.title)}" referrerpolicy="no-referrer" data-remove-on-error></div>` : ''}
     ${recipe.description ? `<p class="muted-text" style="margin:0">${escapeHtml(recipe.description)}</p>` : ''}
     <div class="detail-servings-bar">
       <strong>Portionen anpassen</strong>
@@ -1089,8 +1217,8 @@ window.openNewRecipeModal = function openNewRecipeModal(prefill = null) {
   $('#recipe-prep').value = prefill?.prep_minutes ?? 15;
   $('#recipe-cook').value = prefill?.cook_minutes ?? 20;
   $('#recipe-servings').value = prefill?.servings ?? 2;
-  $('#recipe-image-url').value = prefill?.image_url || '';
-  $('#recipe-source-url').value = prefill?.source_url || '';
+  $('#recipe-image-url').value = safeRecipeUrl(prefill?.image_url);
+  $('#recipe-source-url').value = safeRecipeUrl(prefill?.source_url);
   $('#recipe-instructions').value = prefill?.instructions || '';
 
   const ingEditor = $('#recipe-ingredients-editor');
@@ -1113,14 +1241,40 @@ window.openNewRecipeModal = function openNewRecipeModal(prefill = null) {
   openModal('modal-recipe');
 };
 
+let importMode = 'url';
+
+function setImportMode(mode) {
+  importMode = mode === 'text' ? 'text' : 'url';
+  const isUrl = importMode === 'url';
+  $('#import-url-section').hidden = !isUrl;
+  $('#import-text-section').hidden = isUrl;
+  $('#import-url').required = isUrl;
+  $('#import-text').required = !isUrl;
+  const urlTab = $('#btn-import-mode-url');
+  const textTab = $('#btn-import-mode-text');
+  if (urlTab) { urlTab.classList.toggle('active', isUrl); urlTab.setAttribute('aria-selected', String(isUrl)); }
+  if (textTab) { textTab.classList.toggle('active', !isUrl); textTab.setAttribute('aria-selected', String(!isUrl)); }
+  const asyncBtn = $('#btn-import-async');
+  if (asyncBtn) asyncBtn.hidden = !isUrl;
+  const submit = $('#btn-import-submit');
+  if (submit) submit.textContent = isUrl ? 'Rezept laden' : 'Rezepttext analysieren';
+  clearImportError();
+}
+
+function showImportedRecipe(data, sourceUrl = '') {
+  closeModal('modal-import-recipe');
+  const prefill = normalizeRecipe({ ...data, source_url: data?.source_url || sourceUrl || '' });
+  openNewRecipeModal(prefill);
+}
+
 window.openImportRecipeModal = function openImportRecipeModal() {
   $('#form-import-recipe').reset();
   clearImportError();
   showImportJobStatus('');
   stopImportJobPolling();
+  importJobInFlight = false;
   setImportControlsDisabled(false);
-  const submit = $('#btn-import-submit');
-  if (submit) submit.textContent = 'Rezept laden';
+  setImportMode('url');
   const asyncBtn = $('#btn-import-async');
   if (asyncBtn) asyncBtn.textContent = 'Im Hintergrund importieren';
   openModal('modal-import-recipe');
@@ -1153,26 +1307,28 @@ function addStepRow(text = '') {
 function setImportControlsDisabled(disabled) {
   const submit = $('#btn-import-submit');
   const asyncBtn = $('#btn-import-async');
-  const input = $('#import-url');
+  const urlInput = $('#import-url');
+  const textInput = $('#import-text');
   if (submit) submit.disabled = disabled;
   if (asyncBtn) asyncBtn.disabled = disabled;
-  if (input) input.disabled = disabled;
+  if (urlInput) urlInput.disabled = disabled;
+  if (textInput) textInput.disabled = disabled;
 }
 
 function showImportError(message) {
-  const errBox = $('#import-error');
-  if (!errBox) return;
-  errBox.textContent = message;
-  errBox.classList.add('danger');
-  errBox.hidden = false;
+  showInlineAlert($('#import-error'), message, 'danger');
 }
 
 function clearImportError() {
-  const errBox = $('#import-error');
-  if (!errBox) return;
-  errBox.textContent = '';
-  errBox.classList.remove('danger');
-  errBox.hidden = true;
+  clearInlineAlert($('#import-error'));
+}
+
+function showReceiptError(message) {
+  showInlineAlert($('#receipt-error'), message, 'danger');
+}
+
+function clearReceiptError() {
+  clearInlineAlert($('#receipt-error'));
 }
 
 function showImportJobStatus(message, variant = 'info') {
@@ -1185,20 +1341,36 @@ function showImportJobStatus(message, variant = 'info') {
 
 async function handleImportRecipe(event) {
   event.preventDefault();
-  const url = safeRecipeUrl($('#import-url').value.trim());
-  if (!url) { showImportError('Bitte eine gültige https:// Rezept-URL eingeben.'); return; }
-  clearImportError();
-  showImportJobStatus('');
   const submit = $('#btn-import-submit');
   if (submit?.disabled) return;
+  clearImportError();
+  showImportJobStatus('');
   const originalText = submit?.textContent;
+
+  if (importMode === 'text') {
+    const rawText = $('#import-text').value.trim();
+    if (!rawText) { showImportError('Bitte Rezepttext einfügen.'); return; }
+    setImportControlsDisabled(true);
+    if (submit) submit.textContent = 'Analysiere…';
+    try {
+      const data = await apiFetch('/recipes/parse-text', { method: 'POST', body: JSON.stringify({ raw_text: rawText }) });
+      showImportedRecipe(data);
+    } catch (err) {
+      showImportError(`Rezepttext konnte nicht gelesen werden: ${err.message}`);
+    } finally {
+      setImportControlsDisabled(false);
+      if (submit) submit.textContent = originalText || 'Rezepttext analysieren';
+    }
+    return;
+  }
+
+  const url = safeRecipeUrl($('#import-url').value.trim());
+  if (!url) { showImportError('Bitte eine gültige https:// Rezept-URL eingeben.'); return; }
   setImportControlsDisabled(true);
   if (submit) submit.textContent = 'Lade…';
   try {
     const data = await apiFetch('/recipes/import', { method: 'POST', body: JSON.stringify({ url }) });
-    closeModal('modal-import-recipe');
-    const prefill = normalizeRecipe({ ...data, source_url: data?.source_url || url });
-    openNewRecipeModal(prefill);
+    showImportedRecipe(data, url);
   } catch (err) {
     showImportError(`Import fehlgeschlagen: ${err.message}`);
   } finally {
@@ -1428,7 +1600,7 @@ async function handleAddMissingToShopping(recipeId, servings) {
     try {
       await Promise.all(missing.map((ing) => apiFetch('/shopping', {
         method: 'POST',
-        body: JSON.stringify({ name: ing.name, quantity: Math.max(1, Math.round(ing.quantity * factor * 10) / 10), unit: ing.unit, category: 'Rezept' }),
+        body: JSON.stringify({ name: ing.name, quantity: Math.max(1, Math.round(ing.quantity * factor)), unit: ing.unit, category: 'Rezept' }),
       })));
       showToast(`${missing.length} fehlende Zutaten auf die Einkaufsliste gesetzt.`);
       await loadShopping();
@@ -1497,8 +1669,13 @@ function renderShopping() {
   const container = $('#shopping-list-container');
   if (!container) return;
   const openCount = state.shopping.filter((i) => !i.checked).length;
+  const checkedCount = state.shopping.length - openCount;
   const badge = $('#nav-badge-shopping');
   if (badge) { badge.hidden = openCount === 0; badge.textContent = String(openCount); }
+  const checkoutBtn = $('#btn-open-checkout');
+  if (checkoutBtn) checkoutBtn.disabled = checkedCount === 0;
+  const checkoutCount = $('#checkout-checked-count');
+  if (checkoutCount) checkoutCount.textContent = `${checkedCount} abgestrichen`;
   if (state.shoppingLoading) { container.innerHTML = '<div class="skeleton-card"></div>'; return; }
   if (state.shopping.length === 0) {
     container.innerHTML = `
@@ -1542,8 +1719,11 @@ function renderShopping() {
   }).join('');
 }
 
+let addShoppingInFlight = false;
+
 async function handleAddShopping(event) {
   event.preventDefault();
+  if (addShoppingInFlight) return;
   const nameInput = $('#shopping-name');
   const payload = {
     name: nameInput.value.trim(),
@@ -1552,12 +1732,20 @@ async function handleAddShopping(event) {
     category: $('#shopping-category').value,
   };
   if (!payload.name) return;
+  const btn = event.target?.querySelector('button[type="submit"]');
+  const originalText = btn?.textContent;
+  addShoppingInFlight = true;
+  if (btn) { btn.disabled = true; btn.textContent = 'Füge…'; }
   try {
     await apiFetch('/shopping', { method: 'POST', body: JSON.stringify(payload) });
     nameInput.value = '';
     nameInput.focus();
     await loadShopping();
   } catch (err) { showToast(`Fehler: ${err.message}`, 'danger'); }
+  finally {
+    addShoppingInFlight = false;
+    if (btn) { btn.disabled = false; btn.textContent = originalText || 'Hinzufügen'; }
+  }
 }
 
 async function toggleShoppingItem(id, checked) {
@@ -1597,16 +1785,26 @@ async function adjustShoppingQuantity(id, delta) {
   }
 }
 
-async function deleteShoppingItem(id) {
-  try {
-    await apiFetch(`/shopping/${encodeURIComponent(id)}`, { method: 'DELETE' });
-    state.shopping = state.shopping.filter((i) => String(i.id) !== String(id));
-    renderShopping();
-  } catch (err) { showToast(`Löschen fehlgeschlagen: ${err.message}`, 'danger'); }
+function deleteShoppingItem(id) {
+  const item = state.shopping.find((i) => String(i.id) === String(id));
+  askConfirm('Artikel entfernen?', `„${item?.name || 'Artikel'}“ wird von der Einkaufsliste entfernt.`, async () => {
+    try {
+      await apiFetch(`/shopping/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      state.shopping = state.shopping.filter((i) => String(i.id) !== String(id));
+      renderShopping();
+    } catch (err) { showToast(`Löschen fehlgeschlagen: ${err.message}`, 'danger'); }
+  });
 }
+
+let shoppingCheckoutInFlight = false;
 
 async function handleShoppingCheckout(event) {
   event.preventDefault();
+  if (shoppingCheckoutInFlight) return;
+  const btn = $('button[type="submit"]', $('#form-checkout'));
+  const originalText = btn?.textContent;
+  shoppingCheckoutInFlight = true;
+  if (btn) { btn.disabled = true; btn.textContent = 'Schließe…'; }
   const store = $('#checkout-store').value.trim() || null;
   const totalRaw = $('#checkout-total').value;
   const total_cents = totalRaw !== '' ? Math.round(Number(totalRaw) * 100) : null;
@@ -1617,21 +1815,28 @@ async function handleShoppingCheckout(event) {
     showToast('Einkauf abgeschlossen & übernommen!');
     await Promise.all([loadShopping(), loadInventory(), loadExpenses(), loadRecipes()]);
   } catch (err) { showToast(`Abschluss fehlgeschlagen: ${err.message}`, 'danger'); }
+  finally {
+    shoppingCheckoutInFlight = false;
+    if (btn) { btn.disabled = false; btn.textContent = originalText || 'Abschließen'; }
+  }
 }
 
 /* ==================== Tab 5: Ausgaben ==================== */
 
 async function loadExpenses() {
   state.expensesLoading = true;
+  state.expensesError = null;
   renderExpenses();
   try {
     const [receiptsRes, summaryRes] = await Promise.all([
-      apiFetch('/receipts').catch(() => []),
-      apiFetch('/stats/spending?months=6').catch(() => null),
+      apiFetch('/receipts'),
+      apiFetch('/stats/spending?months=6'),
     ]);
     state.receipts = normalizeList(receiptsRes, 'receipts');
     state.expensesSummary = summaryRes;
+    clearInlineAlert($('#expenses-error'));
   } catch (err) {
+    state.expensesError = err.message || 'Unbekannter Fehler';
     setConnectionStatus(false, `Ausgaben konnten nicht geladen werden (${err.message}).`);
   } finally {
     state.expensesLoading = false;
@@ -1672,6 +1877,24 @@ function computeExpensesFallback() {
 }
 
 function renderExpenses() {
+  const errBox = $('#expenses-error');
+  if (state.expensesError) {
+    showInlineAlert(errBox, `Ausgaben konnten nicht geladen werden: ${state.expensesError}. Die angezeigten Werte sind nicht aktuell.`, 'danger');
+  } else {
+    clearInlineAlert(errBox);
+  }
+  if (state.expensesError) {
+    ['#kpi-exp-current', '#kpi-exp-previous', '#kpi-exp-avg', '#kpi-exp-count'].forEach((sel) => {
+      const el = $(sel); if (el) el.textContent = '—';
+    });
+    const chartCats = $('#chart-categories'), chartMonths = $('#chart-months');
+    if (chartCats) chartCats.innerHTML = '<div class="empty-state compact"><p>Ausgaben konnten nicht geladen werden.</p></div>';
+    if (chartMonths) chartMonths.innerHTML = '<div class="empty-state compact"><p>Ausgaben konnten nicht geladen werden.</p></div>';
+    const storeCard = $('#card-by-store');
+    if (storeCard) storeCard.hidden = true;
+    renderReceiptsList();
+    return;
+  }
   const s = state.expensesSummary || computeExpensesFallback();
   const curVal = s.current_month_cents !== undefined ? Number(s.current_month_cents || 0) / 100 : Number(s.current_month ?? s.currentMonth ?? 0);
   const prevVal = s.previous_month_cents !== undefined ? Number(s.previous_month_cents || 0) / 100 : Number(s.last_month ?? s.lastMonth ?? 0);
@@ -1682,7 +1905,20 @@ function renderExpenses() {
   $('#kpi-exp-count').textContent = String(s.receipt_count ?? s.count ?? state.receipts.length);
   renderCategoryChart(s.by_category || s.categories || []);
   renderMonthChart(s.by_month || s.months || []);
+  renderStoreChart(s.by_store);
   renderReceiptsList();
+}
+
+function renderStoreChart(byStore) {
+  const card = $('#card-by-store');
+  const box = $('#chart-stores');
+  if (!card || !box) return;
+  if (!byStore || (Array.isArray(byStore) && byStore.length === 0) || (typeof byStore === 'object' && !Array.isArray(byStore) && Object.keys(byStore).length === 0)) {
+    card.hidden = true;
+    return;
+  }
+  card.hidden = false;
+  renderCategoryChart(byStore);
 }
 
 function renderCategoryChart(rawRows) {
@@ -1715,10 +1951,11 @@ function renderReceiptsList() {
   const list = $('#receipts-list');
   if (!list) return;
   if (state.expensesLoading) { list.innerHTML = '<div class="skeleton-card"></div>'; return; }
+  if (state.expensesError) { list.innerHTML = '<div class="empty-state compact"><p>Kassenbons konnten nicht geladen werden.</p><button type="button" class="btn btn-secondary" data-action="retry-expenses">Erneut versuchen</button></div>'; return; }
   if (state.receipts.length === 0) {
     list.innerHTML = `<div class="empty-state compact">
       <p>Noch keine Kassenbons gespeichert. Füge einen Bon ein, um Ausgaben und Kategorien zu verfolgen.</p>
-      <button type="button" class="btn btn-secondary" data-action="open-receipt-modal">Bon scannen / einfügen</button>
+      <button type="button" class="btn btn-secondary" data-action="open-receipt-modal">Bon-Text einfügen</button>
     </div>`;
     return;
   }
@@ -1739,6 +1976,7 @@ function renderReceiptsList() {
 
 function openReceiptModal() {
   $('#form-receipt').reset();
+  clearReceiptError();
   $('#receipt-parsed-section').hidden = true;
   $('#receipt-lines-editor').innerHTML = '';
   $('#btn-save-receipt').disabled = true;
@@ -1762,9 +2000,22 @@ function addReceiptLineRow(line = {}) {
   editor.appendChild(row);
 }
 
+let parseReceiptInFlight = false;
+
 async function handleParseReceipt() {
+  if (parseReceiptInFlight) return;
+  clearReceiptError();
   const text = $('#receipt-raw-text').value.trim();
-  if (!text) { showToast('Bitte zuerst Bon-Text eingeben oder Datei wählen.', 'warn'); return; }
+  if (!text) {
+    const msg = 'Bitte zuerst Bon-Text eingeben oder Datei wählen.';
+    showToast(msg, 'warn');
+    showReceiptError(msg);
+    return;
+  }
+  const btn = $('#btn-parse-receipt');
+  const originalText = btn?.textContent;
+  parseReceiptInFlight = true;
+  if (btn) { btn.disabled = true; btn.textContent = 'Analysiere…'; }
   try {
     const parsed = await apiFetch('/receipts/parse', { method: 'POST', body: JSON.stringify({ raw_text: text }) });
     $('#receipt-store').value = parsed?.store || '';
@@ -1778,11 +2029,25 @@ async function handleParseReceipt() {
     else addReceiptLineRow();
     $('#receipt-parsed-section').hidden = false;
     $('#btn-save-receipt').disabled = false;
-  } catch (err) { showToast(`Analyse fehlgeschlagen: ${err.message}`, 'danger'); }
+  } catch (err) {
+    const msg = `Analyse fehlgeschlagen: ${err.message}`;
+    showToast(msg, 'danger');
+    showReceiptError(msg);
+  } finally {
+    parseReceiptInFlight = false;
+    if (btn) { btn.disabled = false; btn.textContent = originalText || 'Bon analysieren'; }
+  }
 }
+
+let saveReceiptInFlight = false;
 
 async function handleSaveReceipt(event) {
   event.preventDefault();
+  if (saveReceiptInFlight) return;
+  const btn = $('#btn-save-receipt');
+  const originalText = btn?.textContent;
+  saveReceiptInFlight = true;
+  if (btn) { btn.disabled = true; btn.textContent = 'Speichere…'; }
   const items = $$('#receipt-lines-editor .editor-row').map((row) => ({
     name: $('.rl-name', row).value.trim(),
     category: row.dataset.category || 'Sonstiges',
@@ -1793,6 +2058,8 @@ async function handleSaveReceipt(event) {
   const total = totalRaw === '' ? null : Number(totalRaw);
   if (total !== null && (!Number.isFinite(total) || total < 0)) {
     showToast('Bitte einen gültigen Gesamtbetrag eingeben.', 'warn');
+    saveReceiptInFlight = false;
+    if (btn) { btn.disabled = false; btn.textContent = originalText || 'Speichern'; }
     return;
   }
   const payload = {
@@ -1808,14 +2075,20 @@ async function handleSaveReceipt(event) {
     showToast('Kassenbon gespeichert!');
     await Promise.all([loadExpenses(), loadInventory(), loadRecipes()]);
   } catch (err) { showToast(`Speichern fehlgeschlagen: ${err.message}`, 'danger'); }
+  finally {
+    saveReceiptInFlight = false;
+    if (btn) { btn.disabled = false; btn.textContent = originalText || 'Speichern'; }
+  }
 }
 
-async function handleDeleteReceipt(id) {
-  try {
-    await apiFetch(`/receipts/${encodeURIComponent(id)}`, { method: 'DELETE' });
-    showToast('Bon gelöscht.');
-    await loadExpenses();
-  } catch (err) { showToast(`Löschen fehlgeschlagen: ${err.message}`, 'danger'); }
+function handleDeleteReceipt(id) {
+  askConfirm('Bon löschen?', 'Dieser Kassenbon und seine Ausgaben werden dauerhaft entfernt.', async () => {
+    try {
+      await apiFetch(`/receipts/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      showToast('Bon gelöscht.');
+      await loadExpenses();
+    } catch (err) { showToast(`Löschen fehlgeschlagen: ${err.message}`, 'danger'); }
+  });
 }
 
 /* ==================== Tab 6: Scannen ==================== */
@@ -1832,8 +2105,8 @@ function setScanMode(mode) {
   state.scanMode = mode === 'out' ? 'out' : 'in';
   const isIn = state.scanMode === 'in';
   const btnIn = $('#btn-mode-in'), btnOut = $('#btn-mode-out');
-  btnIn.classList.toggle('active', isIn); btnIn.setAttribute('aria-checked', String(isIn));
-  btnOut.classList.toggle('active', !isIn); btnOut.setAttribute('aria-checked', String(!isIn));
+  btnIn.classList.toggle('active', isIn); btnIn.setAttribute('aria-checked', String(isIn)); btnIn.tabIndex = isIn ? 0 : -1;
+  btnOut.classList.toggle('active', !isIn); btnOut.setAttribute('aria-checked', String(!isIn)); btnOut.tabIndex = isIn ? -1 : 0;
   $('#scan-expiry-row').hidden = !isIn;
   focusScannerInput();
 }
@@ -1847,7 +2120,7 @@ function renderScanHistory() {
   const list = $('#scan-history-list');
   if (!list) return;
   if (state.scanHistory.length === 0) {
-    list.innerHTML = '<div class="empty-state compact"><p>Noch keine Scans in dieser Sitzung.</p></div>';
+    list.innerHTML = '<div class="empty-state compact"><p>Noch keine Scans auf diesem Gerät.</p></div>';
     return;
   }
   list.innerHTML = state.scanHistory.map((entry) => {
@@ -1861,8 +2134,9 @@ async function processBarcode(rawCode) {
   const code = String(rawCode || '').trim();
   if (!code) return;
   const nowTime = new Date().toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-  if (code === 'FRIDGE:MODE:IN' || code === 'FRIDGE:MODE:OUT') {
-    const isIn = code === 'FRIDGE:MODE:IN';
+  const upperCode = code.toUpperCase();
+  if (upperCode === 'FRIDGE:MODE:IN' || upperCode === 'FRIDGE:MODE:OUT') {
+    const isIn = upperCode === 'FRIDGE:MODE:IN';
     setScanMode(isIn ? 'in' : 'out');
     showToast(isIn ? 'Modus gewechselt: Rein (Einlagern)' : 'Modus gewechselt: Raus (Entnehmen)', isIn ? 'info' : 'warn');
     appendScanLog({ barcode: code, label: isIn ? 'Modus → Rein' : 'Modus → Raus', mode: isIn ? 'in' : 'out', time: nowTime });
@@ -1888,18 +2162,29 @@ async function processBarcode(rawCode) {
 }
 
 async function toggleCameraScanner() {
-  if (state.cameraRunning) { await stopCameraScanner(); return; }
+  if (state.cameraStarting || state.cameraRunning) { await stopCameraScanner(); return; }
   const errBox = $('#camera-error');
+  const toggleBtn = $('#btn-toggle-camera');
   errBox.hidden = true;
+  if (!window.isSecureContext) {
+    errBox.textContent = 'Kamera-Scan benötigt HTTPS (oder localhost). Für LAN bitte HTTPS-Reverse-Proxy einrichten.';
+    errBox.hidden = false;
+    return;
+  }
   if (typeof window.Html5Qrcode === 'undefined') {
     errBox.textContent = 'Kamera-Bibliothek (html5-qrcode) konnte nicht geladen werden. Bitte USB/Bluetooth-Scanner oder manuelle Eingabe nutzen.';
     errBox.hidden = false;
     return;
   }
+  state.cameraStarting = true;
+  if (toggleBtn) toggleBtn.disabled = true;
+  let scanner = null;
   try {
+    const qrReader = $('#qr-reader');
+    qrReader.innerHTML = '';
     $('#camera-placeholder').hidden = true;
-    $('#qr-reader').hidden = false;
-    const scanner = new window.Html5Qrcode('qr-reader');
+    qrReader.hidden = false;
+    scanner = new window.Html5Qrcode('qr-reader');
     state.html5QrScanner = scanner;
     await scanner.start({ facingMode: 'environment' }, { fps: 10, qrbox: { width: 230, height: 150 } }, (decodedText) => {
       const now = Date.now();
@@ -1908,25 +2193,42 @@ async function toggleCameraScanner() {
       state.lastCameraAt = now;
       processBarcode(decodedText);
     }, () => {});
-    state.cameraRunning = true;
-    $('#btn-toggle-camera').textContent = 'Kamera stoppen';
+    if (state.cameraStarting) {
+      state.cameraRunning = true;
+      if (toggleBtn) toggleBtn.textContent = 'Kamera stoppen';
+    } else {
+      // Stopped (tab switch / visibilitychange) while start() was still pending.
+      try { await scanner.stop(); scanner.clear(); } catch { /* ignore */ }
+      state.html5QrScanner = null;
+    }
   } catch (err) {
+    if (scanner) { try { scanner.clear(); } catch { /* ignore */ } }
+    state.html5QrScanner = null;
+    state.cameraRunning = false;
     $('#qr-reader').hidden = true;
     $('#camera-placeholder').hidden = false;
+    if (toggleBtn) toggleBtn.textContent = 'Kamera starten';
     errBox.textContent = `Kamera nicht verfügbar: ${err.message || 'Zugriff verweigert oder kein Gerät gefunden.'}`;
     errBox.hidden = false;
+  } finally {
+    state.cameraStarting = false;
+    if (toggleBtn) toggleBtn.disabled = false;
   }
 }
 
 async function stopCameraScanner() {
-  if (state.html5QrScanner && state.cameraRunning) {
-    try { await state.html5QrScanner.stop(); state.html5QrScanner.clear(); } catch { /* ignore */ }
-  }
-  state.cameraRunning = false;
+  state.cameraStarting = false;
+  const scanner = state.html5QrScanner;
   state.html5QrScanner = null;
+  const wasActive = Boolean(scanner && (state.cameraRunning || scanner.isScanning));
+  state.cameraRunning = false;
+  if (scanner && wasActive) {
+    try { await scanner.stop(); scanner.clear(); } catch { /* ignore */ }
+  }
   $('#qr-reader').hidden = true;
   $('#camera-placeholder').hidden = false;
-  $('#btn-toggle-camera').textContent = 'Kamera starten';
+  const toggleBtn = $('#btn-toggle-camera');
+  if (toggleBtn) { toggleBtn.textContent = 'Kamera starten'; toggleBtn.disabled = false; }
 }
 
 function renderActionQRCodes() {
@@ -1945,11 +2247,93 @@ function renderActionQRCodes() {
   });
 }
 
+/* ==================== Data Export & Account Self-Service ==================== */
+
+function setSettingsError(msg) {
+  const el = $('#settings-error');
+  if (el) el.textContent = msg || '';
+}
+
+async function handleExportJson() {
+  setSettingsError('');
+  const btn = $('#btn-export-json');
+  const originalText = btn?.textContent;
+  if (btn) { btn.disabled = true; btn.textContent = 'Exportiere…'; }
+  try {
+    const res = await fetch(`${API_BASE}/export`, {
+      headers: state.authToken ? { Authorization: 'Bearer ' + state.authToken } : {},
+    });
+    if (!res.ok) {
+      if (res.status === 401 && state.authConfig?.auth_required) {
+        clearAuthToken();
+        showAuthOverlay();
+      }
+      throw new Error(`HTTP ${res.status}`);
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `fridgetrack-export-${todayISO()}.json`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+    showToast('JSON-Export heruntergeladen.');
+  } catch (err) {
+    setSettingsError(`Export fehlgeschlagen: ${err.message}`);
+    showToast(`Export fehlgeschlagen: ${err.message}`, 'danger');
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = originalText || 'JSON-Export herunterladen'; }
+  }
+}
+
+async function handleLogoutAllDevices() {
+  setSettingsError('');
+  askConfirm('Alle Geräte abmelden?', 'Alle aktiven Sitzungen werden beendet. Du musst dich danach erneut anmelden.', async () => {
+    try {
+      await apiFetch('/auth/sessions', { method: 'DELETE' });
+      clearAuthToken();
+      clearLocalData();
+      showAuthOverlay();
+      showToast('Alle Geräte wurden abgemeldet.');
+    } catch (err) {
+      setSettingsError(`Abmelden fehlgeschlagen: ${err.message}`);
+      showToast(`Abmelden fehlgeschlagen: ${err.message}`, 'danger');
+    }
+  });
+}
+
+async function handleDeleteAccount() {
+  setSettingsError('');
+  askConfirm('Konto unwiderruflich löschen?', 'Dein Konto und alle zugehörigen Daten (Bestand, Rezepte, Bons, Essensplan) werden dauerhaft gelöscht.', async () => {
+    try {
+      await apiFetch('/auth/me', { method: 'DELETE' });
+      clearAuthToken();
+      clearLocalData();
+      showAuthOverlay();
+      showToast('Konto und Daten wurden gelöscht.');
+    } catch (err) {
+      setSettingsError(`Löschen fehlgeschlagen: ${err.message}`);
+      showToast(`Löschen fehlgeschlagen: ${err.message}`, 'danger');
+    }
+  });
+}
+
 /* ==================== Event Wiring & Init ==================== */
 
 function bindEvents() {
   // Delegated handlers replace inline onclick/onerror so CSP script-src 'self' needs no unsafe-inline.
   document.addEventListener('click', (e) => {
+    const dismiss = e.target.closest('[data-dismiss-alert]');
+    if (dismiss) {
+      const alert = dismiss.closest('.inline-alert');
+      if (alert) {
+        clearInlineAlert(alert);
+        if (alert.id === 'expenses-error') state.expensesError = null;
+      }
+      return;
+    }
     const btn = e.target.closest('[data-action]');
     if (!btn) return;
     switch (btn.dataset.action) {
@@ -1960,6 +2344,7 @@ function bindEvents() {
       case 'new-recipe': window.openNewRecipeModal(); break;
       case 'import-recipe': window.openImportRecipeModal(); break;
       case 'open-receipt-modal': openReceiptModal(); break;
+      case 'retry-expenses': loadExpenses(); break;
       default: break;
     }
   });
@@ -1973,6 +2358,37 @@ function bindEvents() {
   }, true);
 
   $$('[data-tab]').forEach((btn) => btn.addEventListener('click', () => switchTab(btn.dataset.tab)));
+  // Roving tabindex + arrow/Home/End navigation for both tablists (desktop + mobile).
+  $$('[role="tablist"]').forEach((list) => {
+    list.addEventListener('keydown', (e) => {
+      const keys = ['ArrowRight', 'ArrowLeft', 'ArrowDown', 'ArrowUp', 'Home', 'End'];
+      if (!keys.includes(e.key)) return;
+      const tabs = $$('[role="tab"]', list);
+      const idx = tabs.indexOf(document.activeElement);
+      if (idx === -1) return;
+      e.preventDefault();
+      let next = idx;
+      if (e.key === 'Home') next = 0;
+      else if (e.key === 'End') next = tabs.length - 1;
+      else if (e.key === 'ArrowRight' || e.key === 'ArrowDown') next = (idx + 1) % tabs.length;
+      else next = (idx - 1 + tabs.length) % tabs.length;
+      tabs[next].focus();
+      switchTab(tabs[next].dataset.tab);
+    });
+  });
+  // Arrow-key navigation for the scan mode radiogroup.
+  $('.mode-switch[role="radiogroup"]')?.addEventListener('keydown', (e) => {
+    const keys = ['ArrowRight', 'ArrowDown', 'ArrowLeft', 'ArrowUp'];
+    if (!keys.includes(e.key)) return;
+    const radios = $$('[role="radio"]', e.currentTarget);
+    const idx = radios.indexOf(document.activeElement);
+    if (idx === -1) return;
+    e.preventDefault();
+    const forward = e.key === 'ArrowRight' || e.key === 'ArrowDown';
+    const next = (idx + (forward ? 1 : -1) + radios.length) % radios.length;
+    setScanMode(radios[next].id === 'btn-mode-out' ? 'out' : 'in');
+    radios[next].focus();
+  });
   $$('[data-close]').forEach((btn) => btn.addEventListener('click', () => closeModal(btn.dataset.close)));
   $('#btn-refresh-all')?.addEventListener('click', refreshAll);
   $('#btn-retry-api')?.addEventListener('click', refreshAll);
@@ -1996,12 +2412,20 @@ function bindEvents() {
   }));
   $$('#inventory-kpis .kpi-card').forEach((card) => card.addEventListener('click', () => {
     state.inventoryExpiryFilter = card.dataset.expiryFilter;
-    $$('#inventory-kpis .kpi-card').forEach((c) => c.classList.toggle('active-filter', c === card));
+    $$('#inventory-kpis .kpi-card').forEach((c) => {
+      const active = c === card;
+      c.classList.toggle('active-filter', active);
+      c.setAttribute('aria-pressed', String(active));
+    });
     renderInventory();
   }));
   $$('[data-location]').forEach((chip) => chip.addEventListener('click', () => {
     state.inventoryLocation = chip.dataset.location;
-    $$('[data-location]').forEach((c) => c.classList.toggle('active', c === chip));
+    $$('[data-location]').forEach((c) => {
+      const active = c === chip;
+      c.classList.toggle('active', active);
+      c.setAttribute('aria-pressed', String(active));
+    });
     renderInventory();
   }));
   $('#chip-favorites')?.addEventListener('click', (e) => {
@@ -2021,8 +2445,16 @@ function bindEvents() {
       $('#inventory-search').value = '';
       const favChip = $('#chip-favorites');
       if (favChip) { favChip.classList.remove('active'); favChip.setAttribute('aria-pressed', 'false'); }
-      $$('[data-location]').forEach((c) => c.classList.toggle('active', c.dataset.location === 'all'));
-      $$('#inventory-kpis .kpi-card').forEach((c) => c.classList.toggle('active-filter', c.dataset.expiryFilter === 'all'));
+      $$('[data-location]').forEach((c) => {
+        const active = c.dataset.location === 'all';
+        c.classList.toggle('active', active);
+        c.setAttribute('aria-pressed', String(active));
+      });
+      $$('#inventory-kpis .kpi-card').forEach((c) => {
+        const active = c.dataset.expiryFilter === 'all';
+        c.classList.toggle('active-filter', active);
+        c.setAttribute('aria-pressed', String(active));
+      });
       renderInventory(); return;
     }
     const toggle = e.target.closest('[data-toggle-batches]');
@@ -2030,6 +2462,11 @@ function bindEvents() {
       const panel = document.getElementById(toggle.dataset.toggleBatches);
       if (panel) {
         const expanded = toggle.getAttribute('aria-expanded') === 'true';
+        const groupKey = toggle.dataset.batchGroup;
+        if (groupKey) {
+          if (expanded) state.expandedBatches.delete(groupKey);
+          else state.expandedBatches.add(groupKey);
+        }
         panel.hidden = expanded;
         toggle.setAttribute('aria-expanded', String(!expanded));
         toggle.textContent = expanded ? 'Chargen anzeigen ▾' : 'Chargen verbergen ▴';
@@ -2075,6 +2512,18 @@ function bindEvents() {
   });
 
   // Recipes
+  $('#recipe-search')?.addEventListener('input', (e) => { state.recipeSearch = e.target.value; renderRecipes(); });
+  $('#btn-import-mode-url')?.addEventListener('click', () => setImportMode('url'));
+  $('#btn-import-mode-text')?.addEventListener('click', () => setImportMode('text'));
+  $('#modal-import-recipe')?.addEventListener('close', () => {
+    stopImportJobPolling();
+    importJobInFlight = false;
+    setImportControlsDisabled(false);
+    showImportJobStatus('');
+  });
+  $('#btn-export-json')?.addEventListener('click', handleExportJson);
+  $('#btn-logout-all-devices')?.addEventListener('click', handleLogoutAllDevices);
+  $('#btn-delete-account')?.addEventListener('click', handleDeleteAccount);
   $('#btn-use-leftovers')?.addEventListener('click', (e) => {
     state.useLeftovers = !state.useLeftovers;
     e.currentTarget.classList.toggle('active', state.useLeftovers);
@@ -2186,9 +2635,184 @@ async function refreshAll() {
   await Promise.all([loadInventory(), loadShopping(), loadRecipes(), loadMealPlan(), loadExpenses()]);
 }
 
+/* ==================== Auth (module scope) ==================== */
+
+let authRegisterMode = false;
+
+function setAuthError(msg) {
+  const el = document.getElementById('auth-error');
+  if (el) el.textContent = msg || '';
+}
+
+function validateCreds(u, p, registering = false) {
+  if (!u || !p || !/\p{L}/u.test(u)) return false;
+  if (registering) return p.length >= 10 && /\p{L}/u.test(p) && /\d/.test(p);
+  return true;
+}
+
+function configureAuthOverlay() {
+  const tokenMode = isTokenAuthMode();
+  const accounts = isAccountsAuthMode();
+  const regEnabled = Boolean(state.authConfig?.registration_enabled);
+  const credsRow = document.getElementById('auth-credentials');
+  const tokenRow = document.getElementById('auth-token-row');
+  const toggle = document.getElementById('auth-toggle-mode');
+  const submit = document.getElementById('auth-submit');
+  const hint = document.getElementById('auth-hint');
+  const title = document.getElementById('auth-title');
+  const confirmRow = document.getElementById('auth-confirm-row');
+  const usernameInput = document.getElementById('auth-username');
+  const passwordInput = document.getElementById('auth-password');
+
+  if (credsRow) credsRow.hidden = tokenMode;
+  if (tokenRow) tokenRow.hidden = !tokenMode;
+  if (toggle) toggle.hidden = tokenMode || !accounts || !regEnabled;
+  if (confirmRow) confirmRow.hidden = !authRegisterMode || tokenMode;
+  if (usernameInput) usernameInput.required = !tokenMode;
+  if (passwordInput) {
+    passwordInput.required = !tokenMode;
+    passwordInput.minLength = authRegisterMode && !tokenMode ? 10 : 1;
+    passwordInput.autocomplete = authRegisterMode ? 'new-password' : 'current-password';
+  }
+  if (title) title.textContent = tokenMode ? 'API-Token eingeben' : (authRegisterMode ? 'Registrieren' : 'Anmelden');
+  if (submit) submit.textContent = tokenMode ? 'Token prüfen' : (authRegisterMode ? 'Registrieren' : 'Anmelden');
+  if (hint) {
+    hint.textContent = tokenMode
+      ? 'Gib den Bearer-API-Token ein. Er wird nur für diese Sitzung im Browser gespeichert.'
+      : '';
+    hint.hidden = !tokenMode;
+  }
+  const accountBtns = ['#btn-logout-all-devices', '#btn-delete-account'];
+  accountBtns.forEach((sel) => { const el = $(sel); if (el) el.hidden = !accounts || !state.authToken; });
+}
+
+async function probeAuthConfig() {
+  try {
+    const r = await fetch('/api/auth/config');
+    if (!r.ok) {
+      state.authConfig = { auth_required: false, auth_mode: 'off', mode: 'off', registration_enabled: true };
+    } else {
+      state.authConfig = (await r.json()) || state.authConfig;
+    }
+    state.authMode = state.authConfig.auth_mode || state.authConfig.mode || 'off';
+  } catch {
+    state.authConfig = { auth_required: false, auth_mode: 'off', mode: 'off', registration_enabled: true };
+    state.authMode = 'off';
+  }
+  configureAuthOverlay();
+}
+
+async function doLogin(username, password) {
+  const r = await apiFetch('/auth/login', { method: 'POST', body: JSON.stringify({ username, password }) });
+  setAuthToken(r.access_token);
+  state.authUser = r.user || null;
+  hideAuthOverlay();
+  configureAuthOverlay();
+  await refreshAll();
+}
+
+async function doRegister(username, password) {
+  const r = await apiFetch('/auth/register', { method: 'POST', body: JSON.stringify({ username, password }) });
+  setAuthToken(r.access_token);
+  state.authUser = r.user || null;
+  hideAuthOverlay();
+  configureAuthOverlay();
+  await refreshAll();
+}
+
+async function doLoginToken(token) {
+  setAuthToken(token);
+  await apiFetch('/items');
+  hideAuthOverlay();
+  configureAuthOverlay();
+  await refreshAll();
+}
+
+function clearLocalData() {
+  state.items = [];
+  state.shopping = [];
+  state.recipes = [];
+  state.mealPlan = [];
+  state.receipts = [];
+  state.spending = [];
+  state.expensesSummary = null;
+  state.expandedBatches.clear();
+  state.scanHistory = [];
+  try { localStorage.removeItem('fridgetrack_scan_history'); } catch { /* storage unavailable */ }
+  renderInventory();
+  renderShopping();
+  renderRecipes();
+  renderMealPlan();
+  renderExpenses();
+  renderScanHistory();
+}
+
+async function doLogout() {
+  try { await apiFetch('/auth/logout', { method: 'POST' }); } catch { /* ignore */ }
+  clearAuthToken();
+  clearLocalData();
+  configureAuthOverlay();
+  showAuthOverlay();
+}
+
+function bindAuthEvents() {
+  const authToggle = document.getElementById('auth-toggle-mode');
+  if (authToggle) authToggle.addEventListener('click', () => {
+    authRegisterMode = !authRegisterMode;
+    configureAuthOverlay();
+    setAuthError('');
+  });
+  const authForm = document.getElementById('auth-form');
+  if (authForm) authForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    setAuthError('');
+    if (isTokenAuthMode()) {
+      const token = document.getElementById('auth-token').value.trim();
+      if (!token) { setAuthError('Bitte einen API-Token eingeben.'); return; }
+      const submit = document.getElementById('auth-submit');
+      if (submit) { submit.disabled = true; submit.textContent = 'Prüfe…'; }
+      try { await doLoginToken(token); }
+      catch (err) { clearAuthToken(); setAuthError(err.message || 'Token ungültig'); }
+      finally { configureAuthOverlay(); }
+      return;
+    }
+    const u = document.getElementById('auth-username').value.trim();
+    const p = document.getElementById('auth-password').value;
+    const p2 = document.getElementById('auth-password2').value;
+    if (!validateCreds(u, p, authRegisterMode)) {
+      setAuthError(authRegisterMode
+        ? 'Benutzername/Passwort ungültig (min. 10 Zeichen, Buchstabe+Ziffer).'
+        : 'Bitte Benutzername und Passwort eingeben.');
+      return;
+    }
+    try {
+      if (authRegisterMode) {
+        if (p !== p2) { setAuthError('Passwörter stimmen nicht überein.'); return; }
+        await doRegister(u, p);
+      } else {
+        await doLogin(u, p);
+      }
+    } catch (err) {
+      setAuthError(err.message || (authRegisterMode ? 'Registrierung fehlgeschlagen' : 'Anmeldung fehlgeschlagen'));
+    }
+  });
+  document.querySelectorAll('#btn-logout, [data-logout]').forEach((lb) => {
+    lb.addEventListener('click', async () => { await doLogout(); });
+  });
+}
+
+function registerServiceWorker() {
+  if (!('serviceWorker' in navigator)) return;
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('./sw.js', { scope: './' }).catch(() => { /* offline support optional */ });
+  });
+}
+
 document.addEventListener('DOMContentLoaded', () => {
   applyTheme(state.theme);
   bindEvents();
+  bindAuthEvents();
+  registerServiceWorker();
   renderScanHistory();
   renderActionQRCodes();
   document.addEventListener('visibilitychange', () => {
@@ -2201,68 +2825,32 @@ document.addEventListener('DOMContentLoaded', () => {
   if (tabParam && ['inventory', 'meal-plan', 'recipes', 'shopping', 'expenses', 'scan'].includes(tabParam)) {
     switchTab(tabParam);
   }
-  // auth helpers
-  function setAuthToken(tok){ state.authToken = tok || ''; try { if (tok) sessionStorage.setItem(AUTH_TOKEN_KEY, tok); else sessionStorage.removeItem(AUTH_TOKEN_KEY); } catch {} }
-  function clearAuthToken(){ setAuthToken(''); state.authUser = null; }
-  async function probeAuthConfig(){ try { const r = await fetch('/api/auth/config'); if (!r.ok) { state.authConfig = {auth_required:false,auth_mode:'off',mode:'off',registration_enabled:true}; return; } const j = await r.json(); state.authConfig = j || state.authConfig; state.authMode = state.authConfig.auth_mode || state.authConfig.mode || 'off'; } catch { state.authConfig = {auth_required:false,auth_mode:'off',mode:'off',registration_enabled:true}; } }
-  function showAuthOverlay(){ const o = document.getElementById('auth-overlay'); if (o) o.hidden = false; updateLogoutVisibility(); }
-  function hideAuthOverlay(){ const o = document.getElementById('auth-overlay'); if (o) o.hidden = true; updateLogoutVisibility(); }
-  async function doLogin(username, password){ const r = await apiFetch('/auth/login', {method:'POST', body: JSON.stringify({username,password})}); setAuthToken(r.access_token); state.authUser = r.user || null; hideAuthOverlay(); await refreshAll(); }
-  async function doRegister(username, password){ const r = await apiFetch('/auth/register', {method:'POST', body: JSON.stringify({username,password})}); setAuthToken(r.access_token); state.authUser = r.user || null; hideAuthOverlay(); await refreshAll(); }
-  async function doLogout(){ try { await apiFetch('/auth/logout', {method:'POST'}); } catch {} clearAuthToken(); showAuthOverlay(); }
-
-  // auth wiring
-  let authRegisterMode = false;
-  const authForm = document.getElementById('auth-form');
-  const authToggle = document.getElementById('auth-toggle-mode');
-  const authSubmit = document.getElementById('auth-submit');
-  const authConfirmRow = document.getElementById('auth-confirm-row');
-  const authError = document.getElementById('auth-error');
-  function setAuthError(msg){ if (authError) authError.textContent = msg || ''; }
-  function validateCreds(u,p){ return u && p && p.length>=10 && /[A-Za-z]/.test(p) && /\d/.test(p); }
-  if (authToggle) authToggle.addEventListener('click', () => {
-    authRegisterMode = !authRegisterMode;
-    if (authConfirmRow) authConfirmRow.hidden = !authRegisterMode;
-    if (authSubmit) authSubmit.textContent = authRegisterMode ? 'Registrieren' : 'Anmelden';
-    if (authToggle) authToggle.textContent = authRegisterMode ? 'Anmelden' : 'Registrieren';
-    setAuthError('');
-  });
-  if (authForm) authForm.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const u = document.getElementById('auth-username').value.trim();
-    const p = document.getElementById('auth-password').value;
-    const p2 = document.getElementById('auth-password2').value;
-    setAuthError('');
-    if (!validateCreds(u,p)) { setAuthError('Benutzername/Passwort ungültig (min. 10 Zeichen, Buchstabe+Ziffer).'); return; }
-    if (authRegisterMode) {
-      if (p !== p2) { setAuthError('Passwörter stimmen nicht überein.'); return; }
-      try { await doRegister(u,p); } catch (err) { setAuthError(err.message || 'Registrierung fehlgeschlagen'); }
-    } else {
-      try { await doLogin(u,p); } catch (err) { setAuthError(err.message || 'Anmeldung fehlgeschlagen'); }
-    }
-  });
-
-  // logout button
-  const logoutBtn = document.getElementById('btn-logout');
-  if (logoutBtn) logoutBtn.addEventListener('click', async () => { await doLogout(); });
-
-  function updateLogoutVisibility(){
-    const lb = document.getElementById('btn-logout');
-    if (!lb) return;
-    const authed = !!(state.authConfig && state.authConfig.auth_required && (state.authConfig.auth_mode||state.authConfig.mode)==='accounts' && state.authToken);
-    lb.hidden = !authed;
-  }
-  // (merged into functions below)
 
   // startup ordering
   (async () => {
     await probeAuthConfig();
-    const accounts = state.authConfig && state.authConfig.auth_required && (state.authConfig.auth_mode||state.authConfig.mode)==='accounts';
-    if (!accounts) { hideAuthOverlay(); await refreshAll(); const recipeParam = new URLSearchParams(window.location.search).get('recipe'); if (recipeParam) openRecipeDetail(recipeParam); return; }
-    if (!state.authToken) { showAuthOverlay(); return; }
-    try { await apiFetch('/auth/me'); hideAuthOverlay(); await refreshAll(); const recipeParam = new URLSearchParams(window.location.search).get('recipe'); if (recipeParam) openRecipeDetail(recipeParam); }
-    catch { clearAuthToken(); showAuthOverlay(); }
+    const accounts = isAccountsAuthMode();
+    const tokenMode = isTokenAuthMode();
+    if (!accounts && !tokenMode) {
+      hideAuthOverlay();
+      await refreshAll();
+      const recipeParam = new URLSearchParams(window.location.search).get('recipe');
+      if (recipeParam) openRecipeDetail(recipeParam);
+      return;
+    }
+    if (!state.authToken) { configureAuthOverlay(); showAuthOverlay(); return; }
+    try {
+      if (tokenMode) await apiFetch('/items');
+      else await apiFetch('/auth/me');
+      hideAuthOverlay();
+      configureAuthOverlay();
+      await refreshAll();
+      const recipeParam = new URLSearchParams(window.location.search).get('recipe');
+      if (recipeParam) openRecipeDetail(recipeParam);
+    } catch {
+      clearAuthToken();
+      configureAuthOverlay();
+      showAuthOverlay();
+    }
   })();
-
-  // (startup IIFE handles refreshAll + recipe param)
 });

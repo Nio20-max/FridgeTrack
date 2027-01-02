@@ -48,19 +48,26 @@ object RecipeTextParser {
 
         for (line in lines) {
             val upper = line.uppercase()
-            if (isSectionHeader(upper, listOf("ZUTATEN", "ZUTAT", "INGREDIENTS", "FÜR", "MATERIAL"))) {
+            if (isSectionHeader(upper, listOf("ZUTATEN", "ZUTAT", "INGREDIENTS", "MATERIAL"))) {
                 inIngredients = true
                 inSteps = false
                 continue
+            }
+            if (isSectionHeader(upper, listOf("FÜR", "PORTIONEN", "PERSONEN"))) {
+                if (!inSteps) {
+                    inIngredients = true
+                    continue
+                }
             }
             if (isSectionHeader(upper, listOf("ZUBEREITUNG", "ANLEITUNG", "SCHRITTE", "PREPARATION", "STEPS"))) {
                 inSteps = true
                 inIngredients = false
                 continue
             }
-            if (line == title || line.contains("PORTIONEN", ignoreCase = true) ||
-                line.contains("PERSONEN", ignoreCase = true) ||
-                upper.startsWith("FÜR ") || durationRegex.containsMatchIn(line)
+            if (line == title ||
+                (!inSteps && (line.contains("PORTIONEN", ignoreCase = true) ||
+                    line.contains("PERSONEN", ignoreCase = true) ||
+                    upper.startsWith("FÜR ")))
             ) {
                 continue
             }
@@ -97,7 +104,7 @@ object RecipeTextParser {
                 }
             }
 
-            if (inSteps && line.length >= 6) {
+            if (inSteps && (line.length >= 6 || durationRegex.containsMatchIn(line))) {
                 instructionLines.add(line)
             } else if (inIngredients && line.length >= 3 && !line.contains("€")) {
                 val (qty, unit) = 1.0 to "Stk"

@@ -16,9 +16,13 @@
     <string name="settings_server_url_placeholder">http://192.168.1.50:8790</string>
 
     <!-- First-run onboarding -->
-    <string name="onboarding_server_title">Server einrichten</string>
-    <string name="onboarding_server_body">Noch kein Backend konfiguriert. Für einen Server im lokalen Netzwerk z. B. http://192.168.1.50:8790 eingeben und „LAN-Klartext erlauben“ aktivieren – oder eine HTTPS-Adresse verwenden. Ohne Server zeigt die App nur lokal erfasste Daten.</string>
+    <string name="onboarding_server_title">Willkommen bei FridgeTrack</string>
+    <string name="onboarding_server_setup_prompt">Verbinde dich mit deinem eigenen FridgeTrack-Server (im LAN oder über HTTPS).</string>
+    <string name="onboarding_server_body">Gib im LAN z. B. http://192.168.1.50:8790 ein und aktiviere „LAN-Klartext erlauben“ – oder nutze eine HTTPS-Adresse.</string>
+    <string name="onboarding_server_note">Kein Konto nötig – du betreibst deinen Server selbst.</string>
     <string name="onboarding_server_action">Server einrichten</string>
+    <string name="onboarding_server_later_warning">Später – nur lokal (nicht synchronisiert)</string>
+    <string name="offline_pending_ops">%1$d lokal gespeicherte Änderung(en) warten auf Synchronisierung</string>
 
     <!-- Save & test feedback -->
     <string name="settings_testing">Verbindung wird geprüft…</string>

@@ -15,8 +15,8 @@ from datetime import date
 from pathlib import Path
 from typing import Any, Optional
 
-from fastapi import BackgroundTasks, FastAPI, HTTPException, Query, status
-from fastapi.responses import FileResponse
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Query, Request, status
+from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from auth import AuthMiddleware, auth_router, init_auth_storage
@@ -32,7 +32,9 @@ from models import (
     MealPlanUpdate,
     ProductLookupResponse,
     ReceiptCreate,
+    ReceiptItemInput,
     ReceiptParseRequest,
+    ReceiptUpdate,
     RecipeCreate,
     RecipeImportRequest,
     RecipeTextParseRequest,
@@ -49,6 +51,8 @@ from services import (
     categorize_item,
     check_and_auto_restock,
     fetch_recipes_with_stock,
+    get_min_quantity,
+    ingredient_matches_stock,
     import_recipe_from_any_url,
     import_recipe_from_url,
     lookup_barcode,
@@ -160,13 +164,19 @@ async def lifespan(_app: FastAPI):
     yield
 
 
-app = FastAPI(title="FridgeTrack API", version="1.0.0", lifespan=lifespan)
+app = FastAPI(title="FridgeTrack API", version="2.5.0", lifespan=lifespan)
+
+_LOOPBACK_ORIGIN_RE = re.compile(
+    r"^https?://(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$", re.IGNORECASE
+)
+
 
 class DynamicCORSMiddleware:
     """CORS evaluated per request so env changes apply.
 
     Public vhost deployment requires FRIDGETRACK_AUTH_MODE=accounts with an exact
-    FRIDGETRACK_AUTH_ORIGIN; off/token wildcard CORS is restricted to loopback Hosts.
+    FRIDGETRACK_AUTH_ORIGIN; off/token wildcard CORS is restricted to loopback Hosts
+    and loopback Origins (never reflecting arbitrary external Origins).
     """
 
     def __init__(self, inner_app: Any):
@@ -194,20 +204,22 @@ class DynamicCORSMiddleware:
         origin = headers.get(b"origin", b"").decode("latin-1")
         mode = get_auth_mode()
         host_header = headers.get(b"host", b"").decode("latin-1")
-        # TestClient uses Host: testserver for loopback-bound test apps.
-        loopback_host = self._is_loopback_host(host_header) or host_header.strip().lower() == "testserver"
+        loopback_host = self._is_loopback_host(host_header)
         configured_origin = get_auth_origin() or None
         if mode == "accounts":
             allowed: str | None = configured_origin
         elif loopback_host:
-            # Self-hosted loopback dev/test (or loopback-bound app with no configured
-            # origin): wildcard reflection stays available only for loopback Hosts.
-            allowed = "*"
+            # Self-hosted loopback dev/test: only loopback Origins get a CORS
+            # grant; arbitrary external Origins are never reflected.
+            is_loopback_origin = (
+                not origin or _LOOPBACK_ORIGIN_RE.fullmatch(origin.rstrip("/"))
+            )
+            allowed = "reflect" if (loopback_host and is_loopback_origin) else None
         else:
             # Non-loopback Host: no wildcard/reflection; require an exact configured
             # FRIDGETRACK_AUTH_ORIGIN (public vhost must use FRIDGETRACK_AUTH_MODE=accounts).
             allowed = configured_origin
-        if allowed is None or (allowed != "*" and origin.rstrip("/") != allowed):
+        if allowed != "reflect" and (allowed is None or origin.rstrip("/") != allowed):
             # Never forward a disallowed preflight to the auth middleware (which
             # would return 401); browsers simply get no CORS grant.
             if scope.get("method") == "OPTIONS" and b"access-control-request-method" in headers:
@@ -229,7 +241,7 @@ class DynamicCORSMiddleware:
 
             await self.app(scope, receive, send_with_vary)
             return
-        allow_origin = allowed if allowed != "*" else origin or "*"
+        allow_origin = origin if allowed == "reflect" else allowed
         cors_headers = [
             (b"vary", b"Origin"),
             (b"access-control-allow-origin", allow_origin.encode("latin-1")),
@@ -259,12 +271,39 @@ class DynamicCORSMiddleware:
 # AuthMiddleware is added before CORS so CORS is the outermost wrapper.
 app.add_middleware(AuthMiddleware)
 app.add_middleware(DynamicCORSMiddleware)
+
+# Security response headers for self-hosters running uvicorn directly (no reverse
+# proxy adding them). Added last so BaseHTTPMiddleware wraps CORS and auth too.
+# CSP mirrors the <meta http-equiv="Content-Security-Policy"> in web/index.html.
+SECURITY_HEADERS = {
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "strict-origin-when-cross-origin",
+    "X-Frame-Options": "DENY",
+    "Permissions-Policy": "camera=(self), microphone=(), geolocation=()",
+    "Content-Security-Policy": (
+        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+        "font-src 'self'; img-src 'self' https: data: blob: http://localhost:* "
+        "http://127.0.0.1:* http://[::1]:*; connect-src 'self'; "
+        "media-src 'self' blob:; worker-src 'self' blob:; object-src 'none'; "
+        "base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+    ),
+}
+
+
+@app.middleware("http")
+async def security_headers_middleware(request: Request, call_next) -> Response:
+    response = await call_next(request)
+    for name, value in SECURITY_HEADERS.items():
+        response.headers.setdefault(name, value)
+    return response
+
+
 app.include_router(auth_router)
 
 
 @app.get("/api/health", response_model=HealthResponse)
 def health() -> HealthResponse:
-    return HealthResponse(status="ok", version="1.0.0")
+    return HealthResponse(status="ok", version="2.5.0")
 
 
 # ---------------------------------------------------------------------------
@@ -279,7 +318,14 @@ GITHUB_USER_AGENT = "FridgeTrack-API/1.0 (+https://github.com/Nio20-max/FridgeTr
 GITHUB_RELEASE_CACHE_TTL_SECONDS = 600.0
 GITHUB_RELEASE_TIMEOUT_SECONDS = 5.0
 LEGACY_LOCAL_APK_URL = "/api/app/latest.apk"
-ALLOWED_GITHUB_APK_HOSTS = {"github.com", "objects.githubusercontent.com"}
+ALLOWED_GITHUB_APK_HOSTS = {
+    "github.com",
+    "objects.githubusercontent.com",
+    # GitHub release asset downloads 302 here (verified live 2026-12-31).
+    "release-assets.githubusercontent.com",
+}
+APK_ASSET_NAME = "fridgetrack.apk"
+SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
 
 DEFAULT_APP_METADATA: dict[str, Any] = {
     "version_code": 6,
@@ -321,36 +367,44 @@ def _parse_github_release(payload: Any) -> dict[str, Any] | None:
         return None
     tag = str(payload.get("tag_name") or "").strip()
     title = str(payload.get("name") or "").strip()
-    version_name = tag.lstrip("vV") or title
+    # Strip an explicit trailing Android versionCode suffix (e.g. v2.5.0-6 -> 2.5.0).
+    version_name = re.sub(r"-\d+$", "", tag.lstrip("vV")) or title
     if not version_name:
         return None
     assets = payload.get("assets")
     apk_url = ""
+    sha256 = ""
     if isinstance(assets, list):
         for asset in assets:
             if not isinstance(asset, dict):
                 continue
-            asset_name = str(asset.get("name") or "")
+            # Exact release asset name only: never pick a debug/signed/unaligned APK
+            # that happens to be listed before FridgeTrack.apk.
+            if str(asset.get("name") or "").strip().lower() != APK_ASSET_NAME:
+                continue
             download_url = str(asset.get("browser_download_url") or "")
-            if asset_name.lower().endswith(".apk") and _is_allowed_apk_url(download_url):
-                apk_url = download_url
-                break
-    if not apk_url:
+            if not _is_allowed_apk_url(download_url):
+                continue
+            # GitHub exposes a digest as "sha256:<64 hex>"; require a valid one so
+            # the Android client can verify the downloaded APK before installing.
+            digest = str(asset.get("digest") or "").strip()
+            if not digest.lower().startswith("sha256:"):
+                continue
+            digest_hex = digest.split(":", 1)[1].strip().lower()
+            if not SHA256_HEX_RE.fullmatch(digest_hex):
+                continue
+            apk_url = download_url
+            sha256 = digest_hex
+            break
+    if not apk_url or not sha256:
         return None
-    result: dict[str, Any] = {
+    return {
         "version_code": _version_code_from_release(tag, title),
         "version_name": version_name,
         "apk_url": apk_url,
         "changelog": str(payload.get("body") or "").strip(),
+        "sha256": sha256,
     }
-    # GitHub release assets may expose a sha256 digest in the form "sha256:<hex>".
-    for asset in assets or []:
-        if isinstance(asset, dict) and asset.get("browser_download_url") == apk_url:
-            digest = str(asset.get("digest") or "").strip()
-            if digest.lower().startswith("sha256:") and len(digest) == 71:
-                result["sha256"] = digest.split(":", 1)[1].lower()
-            break
-    return result
 
 
 def _fetch_github_latest_release() -> dict[str, Any] | None:
@@ -404,7 +458,10 @@ def _is_allowed_apk_url(url: str) -> bool:
     host = parsed.hostname.lower()
     if host.endswith("."):
         host = host[:-1]
-    # Align with Android: github.com / *.github.com, and exact objects.githubusercontent.com
+    # Align with Android: github.com / *.github.com plus exact
+    # objects.githubusercontent.com and release-assets.githubusercontent.com.
+    # Exact host matching rejects look-alikes like
+    # release-assets.githubusercontent.com.evil.com.
     return host in ALLOWED_GITHUB_APK_HOSTS or host.endswith(".github.com")
 
 
@@ -692,6 +749,8 @@ async def scan_code(payload: ScanRequest) -> dict[str, Any]:
         return {"action": "mode_change", "mode": "out", "message": "Modus: Entnehmen"}
 
     if payload.mode == "in":
+        if not _re.fullmatch(r"[0-9A-Za-z-]{1,64}", code):
+            raise HTTPException(status_code=400, detail="invalid barcode")
         expiry_date = (payload.expiry_date or "").strip() or None
         with db_session() as conn:
             existing = conn.execute(
@@ -713,24 +772,28 @@ async def scan_code(payload: ScanRequest) -> dict[str, Any]:
                 row = conn.execute("SELECT * FROM items WHERE id = ?", (existing["id"],)).fetchone()
                 return {"action": "incremented", "item": serialize_item(row)}
 
-            name = payload.name
-            brand = None
-            category = None
-            unit = "Stk"
-            if not name:
+        name = payload.name
+        brand = None
+        category = None
+        unit = "Stk"
+        if not name:
+            # Do not hold a SQLite connection while performing an outbound HTTP
+            # lookup (which can block for seconds and exhaust the pool).
+            with db_session() as conn:
                 product = await lookup_barcode(conn, code)
-                if product.get("found") and product.get("name"):
-                    name = product["name"]
-                    brand = product.get("brand")
-                    category = product.get("category")
-                    unit = product.get("unit") or "Stk"
-                else:
-                    name = f"Artikel {code}"
+            if product.get("found") and product.get("name"):
+                name = product["name"]
+                brand = product.get("brand")
+                category = product.get("category")
+                unit = product.get("unit") or "Stk"
+            else:
+                name = f"Artikel {code}"
 
-            if not category:
-                category = categorize_item(name)
+        if not category:
+            category = categorize_item(name)
 
-            now = utc_now_iso()
+        now = utc_now_iso()
+        with db_session() as conn:
             cur = conn.execute(
                 """
                 INSERT INTO items (
@@ -789,10 +852,10 @@ async def scan_code(payload: ScanRequest) -> dict[str, Any]:
                 auto_add_to_shopping=payload.auto_add_to_shopping,
             )
             if res:
+                if res["shopping_item"]:
+                    shopping_item = res["shopping_item"]
                 if res["deleted"]:
                     removed_ids.append(row["id"])
-                    if res["shopping_item"]:
-                        shopping_item = res["shopping_item"]
                 else:
                     last_item = res["item"]
 
@@ -892,26 +955,61 @@ def checkout_shopping(payload: Optional[ShoppingCheckoutRequest] = None) -> dict
         ).fetchall()
 
         for srow in checked_rows:
-            cur = conn.execute(
-                """
-                INSERT INTO items (
-                    barcode, name, category, quantity, unit, location, notes, created_at, updated_at
+            # Merge into an existing no-expiry inventory item with matching
+            # barcode/name/location so checkout never creates duplicate stock rows.
+            existing = None
+            if srow["barcode"]:
+                existing = conn.execute(
+                    """
+                    SELECT * FROM items
+                    WHERE barcode = ? AND LOWER(TRIM(name)) = LOWER(TRIM(?))
+                      AND location = ? AND (expiry_date IS NULL OR expiry_date = '')
+                    ORDER BY id ASC LIMIT 1
+                    """,
+                    (srow["barcode"], srow["name"], req.location),
+                ).fetchone()
+            else:
+                existing = conn.execute(
+                    """
+                    SELECT * FROM items
+                    WHERE (barcode IS NULL OR barcode = '') AND LOWER(TRIM(name)) = LOWER(TRIM(?))
+                      AND location = ? AND (expiry_date IS NULL OR expiry_date = '')
+                    ORDER BY id ASC LIMIT 1
+                    """,
+                    (srow["name"], req.location),
+                ).fetchone()
+
+            if existing is not None:
+                conn.execute(
+                    "UPDATE items SET quantity = ?, updated_at = ? WHERE id = ?",
+                    (existing["quantity"] + srow["quantity"], now, existing["id"]),
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    srow["barcode"],
-                    srow["name"],
-                    srow["category"] or categorize_item(srow["name"]),
-                    srow["quantity"],
-                    srow["unit"],
-                    req.location,
-                    srow["notes"],
-                    now,
-                    now,
-                ),
-            )
-            inv_row = conn.execute("SELECT * FROM items WHERE id = ?", (cur.lastrowid,)).fetchone()
+                inv_row = conn.execute(
+                    "SELECT * FROM items WHERE id = ?", (existing["id"],)
+                ).fetchone()
+            else:
+                cur = conn.execute(
+                    """
+                    INSERT INTO items (
+                        barcode, name, category, quantity, unit, location, notes, created_at, updated_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        srow["barcode"],
+                        srow["name"],
+                        srow["category"] or categorize_item(srow["name"]),
+                        srow["quantity"],
+                        srow["unit"],
+                        req.location,
+                        srow["notes"],
+                        now,
+                        now,
+                    ),
+                )
+                inv_row = conn.execute(
+                    "SELECT * FROM items WHERE id = ?", (cur.lastrowid,)
+                ).fetchone()
             moved_items.append(serialize_item(inv_row))
 
         if checked_rows and (req.store is not None or req.total_cents is not None):
@@ -928,18 +1026,38 @@ def checkout_shopping(payload: Optional[ShoppingCheckoutRequest] = None) -> dict
                 ),
             )
             receipt_id = cur.lastrowid
-            for srow in checked_rows:
+            receipt_rows = [
+                (
+                    receipt_id,
+                    srow["name"],
+                    srow["category"] or categorize_item(srow["name"]),
+                    srow["quantity"],
+                )
+                for srow in checked_rows
+            ]
+            # Distribute the receipt total across its items when no line prices
+            # were supplied, so /api/stats/spending by_category is populated.
+            line_prices = [0] * len(receipt_rows)
+            total_cents = req.total_cents or 0
+            if total_cents > 0 and receipt_rows:
+                weights = [row[3] for row in receipt_rows]
+                weight_sum = sum(weights) or len(receipt_rows)
+                allocated = 0
+                for idx, weight in enumerate(weights):
+                    if idx == len(receipt_rows) - 1:
+                        price = total_cents - allocated
+                    else:
+                        price = int(round(total_cents * weight / weight_sum))
+                        price = min(price, total_cents - allocated)
+                    line_prices[idx] = max(0, price)
+                    allocated += line_prices[idx]
+            for row, price in zip(receipt_rows, line_prices):
                 conn.execute(
                     """
                     INSERT INTO receipt_items (receipt_id, name, category, quantity, price_cents)
-                    VALUES (?, ?, ?, ?, 0)
+                    VALUES (?, ?, ?, ?, ?)
                     """,
-                    (
-                        receipt_id,
-                        srow["name"],
-                        srow["category"] or categorize_item(srow["name"]),
-                        srow["quantity"],
-                    ),
+                    (*row, price),
                 )
 
         conn.execute("DELETE FROM shopping_items WHERE checked = 1")
@@ -1031,6 +1149,13 @@ def import_recipe_async(payload: RecipeImportRequest, background_tasks: Backgrou
     source_type = "instagram" if _is_instagram_url(url) else "web"
     now = utc_now_iso()
     with db_session() as conn:
+        active = conn.execute(
+            "SELECT COUNT(*) FROM import_jobs WHERE status IN ('pending', 'processing')"
+        ).fetchone()[0]
+        if active >= 5:
+            raise HTTPException(
+                status_code=429, detail="Too many active recipe import jobs"
+            )
         cur = conn.execute(
             """
             INSERT INTO import_jobs (url, status, source_type, created_at, updated_at)
@@ -1085,15 +1210,13 @@ def get_recipe(recipe_id: int) -> dict[str, Any]:
         row = _get_recipe_or_404(conn, recipe_id)
         result = serialize_recipe_row(conn, row)
         inv_names = [
-            r["name"].lower()
+            r["name"]
             for r in conn.execute("SELECT name FROM items WHERE quantity > 0").fetchall()
         ]
         in_stock = 0
         for ing in result["ingredients"]:
-            ing_lower = ing["name"].lower()
             matched = any(
-                (ing_lower in inv_name) or (len(inv_name) >= 3 and inv_name in ing_lower)
-                for inv_name in inv_names
+                ingredient_matches_stock(ing["name"], inv_name) for inv_name in inv_names
             )
             ing["in_stock"] = matched
             if matched:
@@ -1169,16 +1292,14 @@ def add_missing_recipe_ingredients(
         servings = (payload.servings if payload else None) or row["servings"]
         scaled = _scaled_ingredients(conn, row, servings)
         inv_names = [
-            r["name"].lower()
+            r["name"]
             for r in conn.execute("SELECT name FROM items WHERE quantity > 0").fetchall()
         ]
 
         added: list[dict[str, Any]] = []
         for ing in scaled:
-            ing_lower = ing["name"].lower()
             in_stock = any(
-                (ing_lower in inv_name) or (len(inv_name) >= 3 and inv_name in ing_lower)
-                for inv_name in inv_names
+                ingredient_matches_stock(ing["name"], inv_name) for inv_name in inv_names
             )
             if not in_stock:
                 qty = ing["quantity"]
@@ -1215,36 +1336,61 @@ def cook_recipe(recipe_id: int, payload: Optional[RecipeServingsRequest] = None)
         # so a second ingredient matching the same row cannot over-decrement or
         # try to adjust an already-deleted row.
         remaining_qty: dict[int, int] = {r["id"]: int(r["quantity"]) for r in inv_rows}
+        snapshot_by_id: dict[int, Any] = {r["id"]: r for r in inv_rows}
 
         decremented: list[str] = []
         for ing in scaled:
-            ing_lower = ing["name"].lower()
-            match_row = next(
-                (
-                    r
-                    for r in inv_rows
-                    if remaining_qty.get(r["id"], 0) > 0
-                    and (
-                        (ing_lower in r["name"].lower())
-                        or (len(r["name"]) >= 3 and r["name"].lower() in ing_lower)
-                    )
-                ),
-                None,
+            # Deduct the scaled ingredient quantity when inventory units are
+            # compatible with the recipe unit; otherwise deduct 1 unit.
+            candidates = [
+                r for r in inv_rows
+                if remaining_qty.get(r["id"], 0) > 0
+                and ingredient_matches_stock(ing["name"], r["name"])
+            ]
+            units_match = bool(candidates) and all(
+                (r["unit"] or "Stk").lower() == ing["unit"].lower() for r in candidates
             )
-            if match_row is None:
+            needed = max(1, int(round(ing["quantity"]))) if units_match else 1
+            to_deduct = needed
+            for match_row in inv_rows:
+                if to_deduct <= 0:
+                    break
+                available = remaining_qty.get(match_row["id"], 0)
+                if available <= 0 or not ingredient_matches_stock(ing["name"], match_row["name"]):
+                    continue
+                take = min(available, to_deduct)
+                adjust_item_quantity(
+                    conn,
+                    item_id=match_row["id"],
+                    delta=-take,
+                    auto_add_to_shopping=False,
+                    defer_restock=True,
+                )
+                remaining_qty[match_row["id"]] -= take
+                to_deduct -= take
+                decremented.append(match_row["name"])
+
+        # Apply min_quantity auto-restock once, after all ingredient deductions,
+        # for items whose current stock actually fell below their threshold.
+        # Rows deleted during cooking still need a restock check from their snapshot.
+        for snapshot in snapshot_by_id.values():
+            if get_min_quantity(conn, snapshot) <= 0:
                 continue
-            factor = float(servings) / float(row["servings"] or 1)
-            delta = min(remaining_qty[match_row["id"]], max(1, int(round(factor))))
-            if delta <= 0:
-                continue
-            adjust_item_quantity(
-                conn,
-                item_id=match_row["id"],
-                delta=-delta,
-                auto_add_to_shopping=False,
-            )
-            remaining_qty[match_row["id"]] -= delta
-            decremented.append(match_row["name"])
+            barcode = str(snapshot["barcode"] or "").strip()
+            name = str(snapshot["name"] or "").strip()
+            if barcode:
+                total = conn.execute(
+                    "SELECT COALESCE(SUM(quantity), 0) FROM items WHERE barcode = ? AND barcode != ''",
+                    (barcode,),
+                ).fetchone()[0]
+            else:
+                total = conn.execute(
+                    "SELECT COALESCE(SUM(quantity), 0) FROM items "
+                    "WHERE LOWER(TRIM(name)) = LOWER(TRIM(?))",
+                    (name,),
+                ).fetchone()[0]
+            if total < get_min_quantity(conn, snapshot):
+                check_and_auto_restock(conn, snapshot)
 
     return {"cooked": row["name"], "decremented_items": decremented, "servings": servings}
 
@@ -1497,6 +1643,45 @@ def create_receipt(payload: ReceiptCreate) -> dict[str, Any]:
     return res
 
 
+@app.put("/api/receipts/{receipt_id}")
+def update_receipt(receipt_id: int, payload: ReceiptUpdate) -> dict[str, Any]:
+    updates = {
+        key: value
+        for key, value in payload.model_dump(exclude_unset=True).items()
+        if key != "items"
+    }
+    items = payload.items
+    with db_session() as conn:
+        row = conn.execute("SELECT * FROM receipts WHERE id = ?", (receipt_id,)).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="Receipt not found")
+        if updates:
+            set_clause = ", ".join(f"{col} = ?" for col in updates.keys())
+            conn.execute(
+                f"UPDATE receipts SET {set_clause} WHERE id = ?",
+                [*updates.values(), receipt_id],
+            )
+        if items is not None:
+            conn.execute("DELETE FROM receipt_items WHERE receipt_id = ?", (receipt_id,))
+            for it in items:
+                cat = it.category or categorize_item(it.name)
+                conn.execute(
+                    """
+                    INSERT INTO receipt_items (receipt_id, name, category, quantity, price_cents)
+                    VALUES (?, ?, ?, ?, ?)
+                    """,
+                    (receipt_id, it.name.strip(), cat, it.quantity, it.price_cents),
+                )
+        row = conn.execute("SELECT * FROM receipts WHERE id = ?", (receipt_id,)).fetchone()
+        item_rows = conn.execute(
+            "SELECT * FROM receipt_items WHERE receipt_id = ? ORDER BY id ASC",
+            (receipt_id,),
+        ).fetchall()
+    res = dict(row)
+    res["items"] = [dict(ir) for ir in item_rows]
+    return res
+
+
 @app.delete("/api/receipts/{receipt_id}")
 def delete_receipt(receipt_id: int) -> dict[str, Any]:
     with db_session() as conn:
@@ -1504,6 +1689,42 @@ def delete_receipt(receipt_id: int) -> dict[str, Any]:
         if cur.rowcount == 0:
             raise HTTPException(status_code=404, detail="Receipt not found")
     return {"deleted": True, "id": receipt_id}
+
+
+@app.get("/api/export")
+def export_data() -> dict[str, Any]:
+    """Export all application data as a single JSON bundle (no credentials)."""
+    with db_session() as conn:
+        items = [dict(r) for r in conn.execute("SELECT * FROM items ORDER BY id ASC").fetchall()]
+        shopping = [
+            dict(r)
+            for r in conn.execute("SELECT * FROM shopping_items ORDER BY id ASC").fetchall()
+        ]
+        recipes = [serialize_recipe_row(conn, r) for r in
+                   conn.execute("SELECT * FROM recipes ORDER BY id ASC").fetchall()]
+        meal_plan = [
+            _serialize_meal_plan(conn, r)
+            for r in conn.execute("SELECT * FROM meal_plans ORDER BY id ASC").fetchall()
+        ]
+        receipts = []
+        for row in conn.execute("SELECT * FROM receipts ORDER BY id ASC").fetchall():
+            d = dict(row)
+            d["items"] = [
+                dict(ir)
+                for ir in conn.execute(
+                    "SELECT * FROM receipt_items WHERE receipt_id = ? ORDER BY id ASC",
+                    (row["id"],),
+                ).fetchall()
+            ]
+            receipts.append(d)
+    return {
+        "exported_at": utc_now_iso(),
+        "items": items,
+        "shopping": shopping,
+        "recipes": recipes,
+        "meal_plan": meal_plan,
+        "receipts": receipts,
+    }
 
 
 @app.get("/api/stats/spending")

@@ -45,7 +45,7 @@ class MainActivity : ComponentActivity() {
 
     /** Extracts the first http(s) URL from a shared text (Instagram Reels, Chefkoch, TikTok, browser). */
     private fun handleShareIntent(intent: Intent?) {
-        if (intent?.action != Intent.ACTION_SEND || intent.type != "text/plain") return
+        if (intent?.action != Intent.ACTION_SEND || intent.type?.startsWith("text/plain") != true) return
         val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
         val url = URL_REGEX.find(sharedText)?.value?.trimEnd(')', ']', '}', '.', ',') ?: return
         repository.submitBackgroundRecipeImport(url)

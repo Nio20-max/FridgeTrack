@@ -8,13 +8,16 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versions follo
 
 ### Added
 - OSS polish: `CONTRIBUTING.md`, `SECURITY.md` (responsible disclosure), this
-  changelog, GitHub issue/PR templates, Dependabot (pip + GitHub Actions, weekly),
-  CI workflow (Python 3.14 + pytest, JS syntax, `git diff --check`, optional
-  Android `assembleDebug`).
+  changelog, GitHub issue/PR templates, Dependabot (pip + GitHub Actions + Gradle
+  + Docker, weekly), CI workflow (Python 3.14 + pytest, JS syntax, `git diff
+  --check`, Android `testDebugUnitTest assembleDebug`, Docker image build).
 - **Signed reproducible release workflow:** `.github/workflows/release.yml`
-  produces a signed `FridgeTrack.apk` + `sha256sums.txt` for GitHub Releases;
-  two clean builds verified byte-identical (SHA-256 `77a62b6f...`) via the
-  deterministic `sdkReleaseDependencyData` task. `docs/FDROID.md` updated.
+  produces a signed `FridgeTrack.apk` + `sha256sums.txt` for GitHub Releases,
+  creates the release as a draft and publishes it only after asset/digest
+  verification; two clean builds verified byte-identical (SHA-256
+  `9c32f64ecab5dafbce197891309e111243106c3ef676d4a42fa3b4026a18bca2` for
+  `v2.5.0-6`) via the deterministic `sdkReleaseDependencyData` task.
+  `docs/FDROID.md` updated.
 
 ### Changed
 - **FOSS Android OCR/barcode migration:** removed Google ML Kit / Play Services
@@ -50,9 +53,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versions follo
 - `FRIDGETRACK_AUTH_ORIGIN` exact HTTPS origin allowlist plus hostile-Origin
   rejection on `/api/auth/register` and `/api/auth/login`.
 - `FRIDGETRACK_SESSION_TTL_SECONDS` (default 86400 = 24 h).
-- **Web PWA login/register overlay** and 401 handling for `accounts` mode;
-  no-login `off` mode remains the default.
-- **Web PWA login/register overlay** with strict CSP and local-only authentication.
+- **Web PWA login/register overlay** with strict CSP and local-only authentication,
+  plus 401 handling for `accounts` mode; no-login `off` mode remains the default.
 - **Android conditional login screen** (only in `accounts` mode), Keystore-backed
   AES-GCM `TokenCipher`, encrypted token storage, logout and Keystore invalidation
   recovery; first-run onboarding, server URL configuration, connection test
@@ -116,6 +118,6 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versions follo
   dashboard / category breakdown.
 - Dark / Light / System theme.
 
-[Unreleased]: https://github.com/Nio20-max/FridgeTrack/compare/v2.5.0...HEAD
-[2.5.0]: https://github.com/Nio20-max/FridgeTrack/compare/v2.4.0...v2.5.0
+[Unreleased]: https://github.com/Nio20-max/FridgeTrack/compare/v2.5.0-6...HEAD
+[2.5.0]: https://github.com/Nio20-max/FridgeTrack/releases/tag/v2.5.0-6
 [2.4.0]: https://github.com/Nio20-max/FridgeTrack/releases/tag/v2.4.0

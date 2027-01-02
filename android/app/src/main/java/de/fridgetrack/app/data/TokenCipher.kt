@@ -5,6 +5,7 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import javax.crypto.AEADBadTagException
 import java.security.InvalidKeyException
 import java.security.KeyStore
 import java.security.KeyStoreException
@@ -31,10 +32,11 @@ class TokenCipher(
         migrateLegacyToken()
         val encoded = prefs.getString(storePrefKey, "").orEmpty()
         if (encoded.isBlank()) return ""
-        return runCatching { decrypt(encoded) }.getOrElse {
-            // Corrupted ciphertext or unusable/invalidated key: drop both ciphertext
-            // and keystore alias so the next save starts from a clean key.
-            clearToken()
+        return runCatching { decrypt(encoded) }.getOrElse { error ->
+            // Only drop the token on definite authentication failure (tampered
+            // ciphertext or permanently invalidated key). Transient Keystore
+            // errors must not silently sign the user out.
+            if (isTokenLoss(error)) clearToken()
             ""
         }
     }
@@ -96,6 +98,18 @@ class TokenCipher(
 
     private fun deleteKeyAlias() {
         runCatching { loadKeyStore().deleteEntry(KEY_ALIAS) }
+    }
+
+    private fun isTokenLoss(error: Throwable): Boolean {
+        var current: Throwable? = error
+        val seen = HashSet<Throwable>()
+        while (current != null && seen.add(current)) {
+            if (current is AEADBadTagException ||
+                current is KeyPermanentlyInvalidatedException
+            ) return true
+            current = current.cause
+        }
+        return false
     }
 
     private fun isKeyFailure(error: Throwable): Boolean {
