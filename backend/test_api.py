@@ -29,7 +29,7 @@ def client(tmp_path, monkeypatch):
 def test_health(client: TestClient):
     resp = client.get("/api/health")
     assert resp.status_code == 200
-    assert resp.json() == {"status": "ok", "version": "1.0.0"}
+    assert resp.json() == {"status": "ok", "version": "2.5.0"}
 
 
 def test_inventory_crud_sorting_and_filters(client: TestClient):
@@ -305,12 +305,13 @@ def test_recipes_enhanced_fields_matching_missing_and_cook(client: TestClient):
     shopping_names = {it["name"] for it in client.get("/api/shopping").json()}
     assert {"Paprika", "Tomaten"}.issubset(shopping_names)
 
-    # Cook recipe -> decrements matched in-stock ingredients
+    # Cook recipe -> decrements scaled ingredient quantities for matched items
+    # (Eier 3 Stk, Milch 50 ml, Käse 40 g)
     cook = client.post(f"/api/recipes/{rid}/cook")
     assert cook.status_code == 200
     assert len(cook.json()["decremented_items"]) == 3
     eier = client.get("/api/items?search=Bio-Eier").json()
-    assert eier[0]["quantity"] == 5
+    assert eier[0]["quantity"] == 3
 
     # Update all new fields and steps fallback from instructions
     up = client.put(
@@ -351,16 +352,16 @@ def test_recipe_servings_scaling(client: TestClient):
     assert add.json()["servings"] == 4
     assert add.json()["items"][0]["quantity"] == 500
 
-    # Cook with 4 servings (factor 2) -> decrements 2 units from stock
+    # Cook with 4 servings (factor 2) -> decrements 500 g from stock
     client.put(f"/api/recipes/{rid}", json={"servings": 2})
     for s in client.get("/api/shopping").json():
         client.delete(f"/api/shopping/{s['id']}")
-    client.post("/api/items", json={"name": "Spaghetti", "quantity": 10, "unit": "g"})
+    client.post("/api/items", json={"name": "Spaghetti", "quantity": 600, "unit": "g"})
     cook = client.post(f"/api/recipes/{rid}/cook", json={"servings": 4})
     assert cook.status_code == 200
     assert cook.json()["servings"] == 4
     assert cook.json()["decremented_items"] == ["Spaghetti"]
-    assert client.get("/api/items?search=Spaghetti").json()[0]["quantity"] == 8
+    assert client.get("/api/items?search=Spaghetti").json()[0]["quantity"] == 100
 
 
 def test_german_receipt_parser_and_stats(client: TestClient):
@@ -2042,11 +2043,14 @@ def test_favorites_and_min_quantity_auto_restock(client: TestClient):
     cook = client.post(f"/api/recipes/{rec['id']}/cook")
     assert cook.status_code == 200
     assert cook.json()["decremented_items"] == ["Eier"]
-    # 4 -> 3 is still at min_quantity, so no restock; cook once more with 2 servings
-    assert client.get("/api/shopping").json() == []
+    # 4 -> 2 (scaled ingredient quantity 2 Stk) => shortfall of 1 (plus earlier Reis restock)
+    shopping_names = [(s["name"], s["quantity"]) for s in client.get("/api/shopping").json()]
+    assert ("Eier", 1) in shopping_names
+    for s in client.get("/api/shopping").json():
+        client.delete(f"/api/shopping/{s['id']}")
     client.post(f"/api/recipes/{rec['id']}/cook", json={"servings": 4})
-    # 3 -> 1 => shortfall of 2
-    assert [(s["name"], s["quantity"]) for s in client.get("/api/shopping").json()] == [("Eier", 2)]
+    # 2 -> 0: no remaining inventory row to trigger min_quantity auto-restock
+    assert "Eier" not in {s["name"] for s in client.get("/api/shopping").json()}
 
     # Update favorite / min_quantity through ItemUpdate
     fav_update = client.put(f"/api/items/{butter['id']}", json={"is_favorite": True, "min_quantity": 1})
@@ -3549,12 +3553,17 @@ def test_h4_non_loopback_host_off_mode_never_reflects_origin(auth_client: TestCl
     assert preflight.status_code == 204
     assert "access-control-allow-origin" not in preflight.headers
 
-    # Loopback Host keeps legacy self-hosted off-mode behavior.
+    # Loopback Host only grants CORS to loopback Origins, never external ones.
     local = auth_client.get(
         "/api/health",
         headers={"Host": "localhost:8790", "Origin": "https://evil.example"},
     )
-    assert local.headers.get("access-control-allow-origin") == "https://evil.example"
+    assert "access-control-allow-origin" not in local.headers
+    local_ok = auth_client.get(
+        "/api/health",
+        headers={"Host": "localhost:8790", "Origin": "http://localhost:3000"},
+    )
+    assert local_ok.headers.get("access-control-allow-origin") == "http://localhost:3000"
 
 
 def test_auth_accounts_public_auth_endpoints_enforce_origin(auth_client: TestClient, monkeypatch):
@@ -3664,3 +3673,394 @@ def test_m1_safe_urlopen_rejects_non_default_https_port(monkeypatch):
             services._safe_urlopen("https://public.example:8443/x")
     dns.assert_not_called()
     mock_opener.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# Wave 1 (bug/security fixes) & Wave 2 (export, receipt update)
+# ---------------------------------------------------------------------------
+
+
+def test_w1_recipe_ingredient_validation_and_url_schemes(client: TestClient):
+    import models
+
+    with pytest.raises(ValueError):
+        models.RecipeIngredientInput(name="   ", quantity=1)
+    for bad in (0, -1, float("inf"), float("nan")):
+        with pytest.raises(ValueError):
+            models.RecipeIngredientInput(name="Salz", quantity=bad)
+    assert models.RecipeIngredientInput(name=" Salz ").name == "Salz"
+
+    for field in ("image_url", "source_url"):
+        assert client.post("/api/recipes", json={"name": "X", field: "javascript:alert(1)"}).status_code == 422
+        assert client.post("/api/recipes", json={"name": "X", field: "data:text/html,hi"}).status_code == 422
+        assert client.post("/api/recipes", json={"name": "X", field: "ftp://example.com/a"}).status_code == 422
+        assert client.post("/api/recipes", json={"name": "X", field: "https://example.com/a"}).status_code == 201
+
+    rid = client.post("/api/recipes", json={"name": "UrlTest"}).json()["id"]
+    assert client.put(f"/api/recipes/{rid}", json={"image_url": "javascript:alert(1)"}).status_code == 422
+    assert client.put(f"/api/recipes/{rid}", json={"source_url": "data:text/html,x"}).status_code == 422
+    assert client.put(f"/api/recipes/{rid}", json={"image_url": "http://example.com/x"}).status_code == 200
+
+
+def test_w1_update_rejects_explicit_null_on_not_null_fields(client: TestClient):
+    item = client.post("/api/items", json={"name": "Milch", "quantity": 2}).json()
+    for field in ("name", "quantity", "unit", "location", "price_cents", "is_favorite", "min_quantity"):
+        resp = client.put(f"/api/items/{item['id']}", json={field: None})
+        assert resp.status_code == 422, f"ItemUpdate {field}=None should be 422, got {resp.status_code}"
+    assert client.put(f"/api/items/{item['id']}", json={"expiry_date": None}).status_code == 200
+
+    rec = client.post("/api/recipes", json={"name": "Suppe", "servings": 2}).json()
+    for field in ("name", "servings", "prep_minutes", "cook_minutes", "steps", "tags", "ingredients"):
+        resp = client.put(f"/api/recipes/{rec['id']}", json={field: None})
+        assert resp.status_code == 422, f"RecipeUpdate {field}=None should be 422, got {resp.status_code}"
+    assert client.put(f"/api/recipes/{rec['id']}", json={"description": None}).status_code == 200
+
+    plan = client.post(
+        "/api/meal-plan",
+        json={"plan_date": date.today().isoformat(), "meal_type": "dinner", "servings": 2},
+    ).json()
+    for field in ("plan_date", "meal_type", "recipe_id", "servings"):
+        resp = client.put(f"/api/meal-plan/{plan['id']}", json={field: None})
+        assert resp.status_code == 422, f"MealPlanUpdate {field}=None should be 422, got {resp.status_code}"
+    assert client.put(f"/api/meal-plan/{plan['id']}", json={"notes": None}).status_code == 200
+
+
+def test_w1_insecure_import_allows_loopback_host(client: TestClient, monkeypatch):
+    import models
+
+    monkeypatch.setenv("FRIDGETRACK_ALLOW_INSECURE_IMPORT", "1")
+    for url in ("http://localhost:8790/r", "http://127.0.0.1:8790/r", "http://[::1]:8790/r"):
+        assert models._validate_import_url(url) == url
+    with pytest.raises(ValueError):
+        models._validate_import_url("http://169.254.169.254/latest/meta-data/")
+    with pytest.raises(ValueError):
+        models._validate_import_url("http://evil.example/r")
+
+    monkeypatch.delenv("FRIDGETRACK_ALLOW_INSECURE_IMPORT", raising=False)
+    with pytest.raises(ValueError):
+        models._validate_import_url("http://localhost:8790/r")
+
+
+def test_w1_german_cents_and_receipt_parser_fixes():
+    import services
+
+    assert services._parse_german_cents("1.99") == 199
+    assert services._parse_german_cents("1,99") == 199
+    assert services._parse_german_cents("1.234,56") == 123456
+
+    raw = """
+    REWE Markt
+    ZWISCHENSUMME            8,92
+    PROTEIN BAR              1,99
+    NETTO BIO MILCH          1,49
+    SUMME EUR               11,40
+    """
+    parsed = services.parse_german_receipt(raw)
+    assert parsed["total_cents"] == 1140
+    assert {it["name"] for it in parsed["items"]} == {"PROTEIN BAR", "NETTO BIO MILCH"}
+    assert {it["name"]: it["price_cents"] for it in parsed["items"]} == {
+        "PROTEIN BAR": 199,
+        "NETTO BIO MILCH": 149,
+    }
+
+    # Product line containing TOTAL must not overwrite the real total.
+    raw2 = "TOTAL PROTEIN BAR 2,49\nSUMME EUR 2,49\n"
+    assert services.parse_german_receipt(raw2)["total_cents"] == 249
+    assert services.parse_german_receipt(raw2)["items"][0]["name"] == "TOTAL PROTEIN BAR"
+
+
+def test_w1_parse_german_ingredient_mixed_and_glued_units():
+    import services
+
+    assert services.parse_german_ingredient("1 1/2 TL Salz") == {
+        "name": "Salz", "quantity": 1.5, "unit": "TL"
+    }
+    assert services.parse_german_ingredient("250g Mehl") == {
+        "name": "Mehl", "quantity": 250.0, "unit": "g"
+    }
+    assert services.parse_german_ingredient("250 g Mehl") == {
+        "name": "Mehl", "quantity": 250.0, "unit": "g"
+    }
+
+
+def test_w1_recipe_stock_matching_word_boundaries(client: TestClient):
+    import services
+
+    assert not services.ingredient_matches_stock("Ei", "Reis")
+    assert not services.ingredient_matches_stock("Ei", "Fleisch")
+    assert services.ingredient_matches_stock("Ei", "Ei")
+    assert services.ingredient_matches_stock("Eier", "Bio-Eier")
+    assert not services.ingredient_matches_stock("Eier", "Reis")
+
+    rec = client.post(
+        "/api/recipes",
+        json={"name": "Reisgericht", "ingredients": [{"name": "Ei", "quantity": 1, "unit": "Stk"}]},
+    ).json()
+    client.post("/api/items", json={"name": "Reis", "quantity": 5})
+    client.post("/api/items", json={"name": "Fleisch", "quantity": 2})
+    assert client.get("/api/recipes").json()[0]["match_percent"] == 0
+    assert client.get(f"/api/recipes/{rec['id']}").json()["match_percent"] == 0
+    assert client.post(f"/api/recipes/{rec['id']}/add-missing").json()["added_count"] == 1
+
+
+def test_w1_busy_timeout_matches_connect_timeout():
+    import db
+
+    with db.get_connection(":memory:") as conn:
+        assert conn.execute("PRAGMA busy_timeout").fetchone()[0] == 15000
+
+
+def test_w1_token_mode_rate_limits_failed_bearer_checks(auth_client: TestClient, monkeypatch):
+    import auth as auth_module
+
+    monkeypatch.setenv("FRIDGETRACK_AUTH_MODE", "token")
+    monkeypatch.setenv("FRIDGETRACK_API_TOKEN", "good-token")
+    monkeypatch.setattr(auth_module, "_TOKEN_IP_MAX_ATTEMPTS", 3)
+    auth_module._rate_attempts.clear()
+
+    for _ in range(3):
+        assert auth_client.get(
+            "/api/items", headers={"Authorization": "Bearer wrong"}
+        ).status_code == 401
+    assert auth_client.get(
+        "/api/items", headers={"Authorization": "Bearer wrong"}
+    ).status_code == 429
+    assert auth_client.get(
+        "/api/items", headers={"Authorization": "Bearer good-token"}
+    ).status_code == 200
+
+
+def test_w1_scrypt_semaphore_bounds_concurrency(monkeypatch):
+    import auth as auth_module
+
+    assert auth_module._SCRYPT_SEMAPHORE._value == 4
+
+
+def test_w1_password_change_updates_hash_and_revokes_other_sessions(auth_client: TestClient, monkeypatch):
+    monkeypatch.setenv("FRIDGETRACK_AUTH_MODE", "accounts")
+    monkeypatch.setenv("FRIDGETRACK_AUTH_ORIGIN", "https://app.example")
+    reg = auth_client.post(
+        "/api/auth/register", json={"username": "pwuser", "password": "OldPass123"}
+    )
+    assert reg.status_code == 201
+    tok1 = reg.json()["access_token"]
+    h1 = {"Authorization": f"Bearer {tok1}"}
+    tok2 = auth_client.post(
+        "/api/auth/login", json={"username": "pwuser", "password": "OldPass123"}
+    ).json()["access_token"]
+    h2 = {"Authorization": f"Bearer {tok2}"}
+
+    # Not exposed outside accounts mode
+    monkeypatch.setenv("FRIDGETRACK_AUTH_MODE", "off")
+    assert auth_client.put(
+        "/api/auth/password",
+        json={"current_password": "OldPass123", "new_password": "NewPass123"},
+    ).status_code == 404
+    monkeypatch.setenv("FRIDGETRACK_AUTH_MODE", "accounts")
+
+    assert auth_client.put(
+        "/api/auth/password",
+        json={"current_password": "WrongPass123", "new_password": "NewPass123"},
+        headers=h1,
+    ).status_code == 400
+    assert auth_client.put(
+        "/api/auth/password",
+        json={"current_password": "OldPass123", "new_password": "short"},
+        headers=h1,
+    ).status_code == 400
+
+    ok = auth_client.put(
+        "/api/auth/password",
+        json={"current_password": "OldPass123", "new_password": "NewPass123"},
+        headers=h1,
+    )
+    assert ok.status_code == 200
+    # Current session stays valid; other sessions revoked
+    assert auth_client.get("/api/auth/me", headers=h1).status_code == 200
+    assert auth_client.get("/api/auth/me", headers=h2).status_code == 401
+    # Old password fails, new password works
+    assert auth_client.post(
+        "/api/auth/login", json={"username": "pwuser", "password": "OldPass123"}
+    ).status_code == 401
+    assert auth_client.post(
+        "/api/auth/login", json={"username": "pwuser", "password": "NewPass123"}
+    ).status_code == 200
+
+
+def test_w1_cors_loopback_host_never_reflects_external_origin(auth_client: TestClient, monkeypatch):
+    monkeypatch.delenv("FRIDGETRACK_AUTH_ORIGIN", raising=False)
+    for host in ("testserver", "localhost:8790", "127.0.0.1:8790", "[::1]:8790"):
+        r = auth_client.get(
+            "/api/health", headers={"Host": host, "Origin": "https://evil.example"}
+        )
+        assert "access-control-allow-origin" not in r.headers, host
+        pre = auth_client.options(
+            "/api/items",
+            headers={
+                "Host": host,
+                "Origin": "https://evil.example",
+                "Access-Control-Request-Method": "GET",
+            },
+        )
+        assert "access-control-allow-origin" not in pre.headers, host
+
+        ok = auth_client.get(
+            "/api/health", headers={"Host": host, "Origin": "http://127.0.0.1:3000"}
+        )
+        if host != "testserver":
+            assert ok.headers.get("access-control-allow-origin") == "http://127.0.0.1:3000"
+
+
+def test_w1_cook_recipe_deducts_scaled_quantity_across_fefo_batches(client: TestClient):
+    today = date.today()
+    client.post(
+        "/api/items",
+        json={"name": "Joghurt", "quantity": 2, "unit": "Stk", "expiry_date": today.isoformat()},
+    )
+    client.post(
+        "/api/items",
+        json={
+            "name": "Joghurt",
+            "quantity": 5,
+            "unit": "Stk",
+            "expiry_date": (today + timedelta(days=5)).isoformat(),
+        },
+    )
+    rec = client.post(
+        "/api/recipes",
+        json={
+            "name": "Joghurt-Bowl",
+            "servings": 2,
+            "ingredients": [{"name": "Joghurt", "quantity": 4, "unit": "Stk"}],
+        },
+    ).json()
+    res = client.post(f"/api/recipes/{rec['id']}/cook")
+    assert res.status_code == 200
+    assert res.json()["decremented_items"] == ["Joghurt", "Joghurt"]
+    remaining = client.get("/api/items?search=Joghurt").json()
+    assert len(remaining) == 1
+    assert remaining[0]["quantity"] == 3
+
+
+def test_w1_scan_validates_barcode_and_returns_restock(client: TestClient):
+    assert client.post("/api/scan", json={"code": "bad barcode!", "mode": "in"}).status_code == 400
+    assert client.post("/api/scan", json={"code": "x" * 65, "mode": "in"}).status_code == 400
+
+    # mode=in must not hold the DB connection open while lookup_barcode runs
+    import app as app_module
+
+    with patch("app.lookup_barcode", return_value={"found": True, "name": "Testmilch"}):
+        created = client.post("/api/scan", json={"code": "4001234567890", "mode": "in"})
+    assert created.status_code == 200
+    assert created.json()["item"]["name"] == "Testmilch"
+
+    # mode=out partial-decrement auto-restock returns shopping_item
+    client.put(f"/api/items/{created.json()['item']['id']}", json={"min_quantity": 3})
+    out = client.post("/api/scan", json={"code": "4001234567890", "mode": "out"})
+    assert out.status_code == 200
+    assert out.json()["shopping_item"] is not None
+    assert out.json()["shopping_item"]["name"] == "Testmilch"
+
+
+def test_w1_checkout_merges_existing_and_distributes_total_cents(client: TestClient):
+    client.post("/api/items", json={"name": "Äpfel", "quantity": 3, "barcode": "111"})
+    sh1 = client.post(
+        "/api/shopping",
+        json={"name": "Äpfel", "quantity": 2, "barcode": "111", "checked": True},
+    )
+    sh2 = client.post(
+        "/api/shopping",
+        json={"name": "Brot", "quantity": 1, "checked": True},
+    )
+    resp = client.post("/api/shopping/checkout", json={"store": "REWE", "total_cents": 350})
+    assert resp.status_code == 200
+    assert len(resp.json()["items"]) == 2
+    inv = client.get("/api/items?search=Äpfel").json()
+    assert len(inv) == 1
+    assert inv[0]["quantity"] == 5
+
+    stats = client.get("/api/stats/spending").json()
+    assert sum(stats["by_category"].values()) == 350
+    assert stats["by_category"]
+
+
+def test_w1_import_async_caps_active_jobs(client: TestClient):
+    with patch("app._run_import_job"):
+        for i in range(5):
+            assert client.post(
+                "/api/recipes/import-async", json={"url": f"https://example.test/r{i}"}
+            ).status_code == 202
+        limited = client.post(
+            "/api/recipes/import-async", json={"url": "https://example.test/r6"}
+        )
+        assert limited.status_code == 429
+    # Finished/failed jobs do not count toward the cap
+    with app_module.db_session() as conn:
+        conn.execute("UPDATE import_jobs SET status = 'done'")
+    assert client.post(
+        "/api/recipes/import-async", json={"url": "https://example.test/r7"}
+    ).status_code == 202
+
+
+def test_w2_update_receipt_and_export_bundle(client: TestClient):
+    created = client.post(
+        "/api/receipts",
+        json={
+            "store": "REWE",
+            "receipt_date": date.today().isoformat(),
+            "total_cents": 500,
+            "items": [{"name": "Milch", "quantity": 1, "price_cents": 500}],
+        },
+    )
+    assert created.status_code == 201
+    rid = created.json()["id"]
+
+    assert client.put("/api/receipts/999999", json={"store": "EDEKA"}).status_code == 404
+    assert client.put(f"/api/receipts/{rid}", json={"total_cents": None}).status_code == 422
+    assert client.put(f"/api/receipts/{rid}", json={"items": None}).status_code == 422
+
+    updated = client.put(
+        f"/api/receipts/{rid}",
+        json={
+            "store": "EDEKA",
+            "receipt_date": "2026-05-01",
+            "total_cents": 750,
+            "items": [
+                {"name": "Brot", "quantity": 2, "price_cents": 300},
+                {"name": "Käse", "quantity": 1, "price_cents": 450},
+            ],
+        },
+    )
+    assert updated.status_code == 200
+    data = updated.json()
+    assert data["store"] == "EDEKA"
+    assert data["receipt_date"] == "2026-05-01"
+    assert data["total_cents"] == 750
+    assert [(it["name"], it["price_cents"]) for it in data["items"]] == [
+        ("Brot", 300), ("Käse", 450)
+    ]
+    assert client.put(f"/api/receipts/{rid}", json={"store": "LIDL"}).json()["store"] == "LIDL"
+    assert len(client.get("/api/receipts").json()[0]["items"]) == 2
+
+    client.post("/api/items", json={"name": "ExportMilch", "quantity": 2})
+    client.post("/api/shopping", json={"name": "ExportBrot", "quantity": 1})
+    client.post(
+        "/api/recipes",
+        json={"name": "ExportSuppe", "ingredients": [{"name": "Wasser", "quantity": 1, "unit": "l"}]},
+    )
+    client.post(
+        "/api/meal-plan",
+        json={"plan_date": "2026-05-01", "meal_type": "lunch", "custom_title": "Rest"},
+    )
+    bundle = client.get("/api/export")
+    assert bundle.status_code == 200
+    b = bundle.json()
+    assert set(b) == {"exported_at", "items", "shopping", "recipes", "meal_plan", "receipts"}
+    assert b["exported_at"]
+    assert any(it["name"] == "ExportMilch" for it in b["items"])
+    assert any(it["name"] == "ExportBrot" for it in b["shopping"])
+    assert any(r["name"] == "ExportSuppe" for r in b["recipes"])
+    assert b["recipes"][0]["ingredients"]
+    assert any(m["custom_title"] == "Rest" for m in b["meal_plan"])
+    assert b["receipts"][0]["store"] == "LIDL"
+    assert len(b["receipts"][0]["items"]) == 2

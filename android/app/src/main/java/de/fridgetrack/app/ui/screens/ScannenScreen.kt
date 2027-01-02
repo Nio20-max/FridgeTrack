@@ -1,7 +1,10 @@
 package de.fridgetrack.app.ui.screens
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
+import android.provider.Settings as AndroidSettings
 import android.view.KeyEvent as AndroidKeyEvent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -59,11 +62,18 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import kotlinx.coroutines.android.awaitFrame
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -85,6 +95,8 @@ import de.fridgetrack.app.model.ScanEvent
 import de.fridgetrack.app.model.ScanMode
 import de.fridgetrack.app.ui.theme.FridgeColors
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 @Composable
 fun ScannenScreen(
@@ -105,6 +117,7 @@ fun ScannenScreen(
         )
     }
     var cameraActive by remember { mutableStateOf(false) }
+    var permissionDenied by remember { mutableStateOf(false) }
     var manualCode by remember { mutableStateOf("") }
     var hardwareBuffer by remember { mutableStateOf("") }
     var lastHardwareScanMs by remember { mutableLongStateOf(0L) }
@@ -114,7 +127,24 @@ fun ScannenScreen(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
         hasCameraPermission = granted
+        permissionDenied = !granted
         if (granted) cameraActive = true
+    }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                val granted = ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.CAMERA
+                ) == PackageManager.PERMISSION_GRANTED
+                hasCameraPermission = granted
+                if (granted) permissionDenied = false
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     LazyColumn(
@@ -284,6 +314,24 @@ fun ScannenScreen(
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.SemiBold
                                 )
+                                if (permissionDenied || !hasCameraPermission) {
+                                    Text(
+                                        text = "Kamerazugriff verweigert. Bitte in den Android-App-Einstellungen erlauben oder einen Barcode manuell eingeben.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    TextButton(
+                                        onClick = {
+                                            val intent = Intent(AndroidSettings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                                data = Uri.parse("package:${context.packageName}")
+                                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                            }
+                                            runCatching { context.startActivity(intent) }
+                                        }
+                                    ) {
+                                        Text("App-Einstellungen öffnen")
+                                    }
+                                }
                                 Button(
                                     onClick = {
                                         if (hasCameraPermission) {
@@ -297,7 +345,8 @@ fun ScannenScreen(
                                             FridgeColors.TealFresh
                                         } else {
                                             FridgeColors.MagentaExpired
-                                        }
+                                        },
+                                        contentColor = FridgeColors.onAccent
                                     )
                                 ) {
                                     Icon(Icons.Default.CameraAlt, contentDescription = "Kamera starten")
@@ -516,7 +565,10 @@ fun ScannenScreen(
                         renameTarget = null
                     },
                     enabled = name.isNotBlank(),
-                    colors = ButtonDefaults.buttonColors(containerColor = FridgeColors.TealFresh)
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = FridgeColors.TealFresh,
+                        contentColor = FridgeColors.onAccent
+                    )
                 ) { Text("Speichern") }
             },
             dismissButton = { TextButton(onClick = { renameTarget = null }) { Text("Abbrechen") } }
@@ -535,12 +587,16 @@ private fun CameraBarcodePreview(
     modifier: Modifier = Modifier
 ) {
     val lifecycleOwner = LocalLifecycleOwner.current
+    val currentOnBarcode by rememberUpdatedState(onBarcodeDetected)
+    val scope = rememberCoroutineScope()
     val executor = remember { Executors.newSingleThreadExecutor() }
-    var lastCode by remember { mutableStateOf("") }
-    var lastEmitMs by remember { mutableLongStateOf(0L) }
+    val lastCode = remember { AtomicReference<String?>(null) }
+    val lastEmitMs = remember { AtomicLong(0L) }
+    val cameraProviderRef = remember { AtomicReference<ProcessCameraProvider?>(null) }
 
     DisposableEffect(Unit) {
         onDispose {
+            runCatching { cameraProviderRef.get()?.unbindAll() }
             executor.shutdown()
         }
     }
@@ -551,11 +607,15 @@ private fun CameraBarcodePreview(
             val previewView = PreviewView(ctx)
             val cameraProviderFuture = ProcessCameraProvider.getInstance(ctx)
             cameraProviderFuture.addListener({
-                val cameraProvider = cameraProviderFuture.get()
+                val provider = runCatching { cameraProviderFuture.get() }.getOrElse {
+                    return@addListener
+                }
+                cameraProviderRef.set(provider)
                 val preview = Preview.Builder().build().also {
                     it.surfaceProvider = previewView.surfaceProvider
                 }
                 val analysis = ImageAnalysis.Builder()
+                    .setTargetResolution(android.util.Size(1280, 720))
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                     .build()
                     .also { imageAnalysis ->
@@ -563,11 +623,13 @@ private fun CameraBarcodePreview(
                             try {
                                 val value = BarcodeDecoder.decode(imageProxy)
                                 val now = System.currentTimeMillis()
-                                if (!value.isNullOrBlank() && (value != lastCode || now - lastEmitMs > 2500)) {
-                                    lastCode = value
-                                    lastEmitMs = now
-                                    ContextCompat.getMainExecutor(ctx).execute {
-                                        onBarcodeDetected(value)
+                                val previous = lastCode.get()
+                                if (!value.isNullOrBlank() && (value != previous || now - lastEmitMs.get() > 2500)) {
+                                    lastCode.set(value)
+                                    lastEmitMs.set(now)
+                                    scope.launch {
+                                        awaitFrame()
+                                        currentOnBarcode(value)
                                     }
                                 }
                             } finally {
@@ -577,8 +639,8 @@ private fun CameraBarcodePreview(
                     }
 
                 runCatching {
-                    cameraProvider.unbindAll()
-                    cameraProvider.bindToLifecycle(
+                    provider.unbindAll()
+                    provider.bindToLifecycle(
                         lifecycleOwner,
                         CameraSelector.DEFAULT_BACK_CAMERA,
                         preview,

@@ -94,6 +94,17 @@ object FridgeColors {
 
     @get:Composable val Surface: Color get() = if (isDark()) SurfaceDark else Color.White
 
+    /** High-contrast ink for text/icons placed on TealFresh / AmberSoon / MagentaExpired fills. */
+    @get:Composable val onAccent: Color get() = if (isDark()) Color(0xFF121417) else Color.White
+
+    /** Button colors that stay WCAG-accessible in both light and dark themes. */
+    @get:Composable
+    val accentButtonColors: androidx.compose.material3.ButtonColors
+        get() = androidx.compose.material3.ButtonDefaults.buttonColors(
+            containerColor = TealFresh,
+            contentColor = onAccent
+        )
+
     // Aliases kept for compatibility with existing call sites
     @get:Composable val CyanFresh: Color get() = TealFresh
     @get:Composable val CyanFreshContainer: Color get() = TealFreshContainer

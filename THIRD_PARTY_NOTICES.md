@@ -54,6 +54,13 @@ Bundled OCR training data under `android/app/src/main/assets/tessdata/`:
 | --- | --- | --- | --- |
 | `deu.traineddata`, `eng.traineddata` | `tessdata_fast` (German + English LSTM models) | Apache-2.0 | https://github.com/tesseract-ocr/tessdata_fast |
 
+SHA-256 checksums of the bundled model files (for F-Droid / IzzyOnDroid provenance):
+
+| Asset | SHA-256 |
+| --- | --- |
+| `android/app/src/main/assets/tessdata/deu.traineddata` | `19d219bbb6672c869d20a9636c6816a81eb9a71796cb93ebe0cb1530e2cdb22d` |
+| `android/app/src/main/assets/tessdata/eng.traineddata` | `7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2` |
+
 Notes:
 - CameraX POMs additionally declare a **BSD License** for bundled `libyuv` components
   (https://chromium.googlesource.com/libyuv/libyuv/).

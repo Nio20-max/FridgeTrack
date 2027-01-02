@@ -2,6 +2,10 @@ package de.fridgetrack.app.data
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import de.fridgetrack.app.model.AppSettings
 import de.fridgetrack.app.model.CategorySpend
 import de.fridgetrack.app.model.ConnectionMode
@@ -9,6 +13,7 @@ import de.fridgetrack.app.model.InventoryItem
 import de.fridgetrack.app.model.MealPlanEntry
 import de.fridgetrack.app.model.MealType
 import de.fridgetrack.app.model.Receipt
+import de.fridgetrack.app.model.ReceiptLineItem
 import de.fridgetrack.app.model.Recipe
 import de.fridgetrack.app.model.RecipeDraft
 import de.fridgetrack.app.model.RecipeIngredient
@@ -135,13 +140,14 @@ data class FridgeUiState(
 
 class FridgeRepository(
     context: Context? = null,
-    private val apiClient: FridgeApiClient = FridgeApiClient()
+    val apiClient: FridgeApiClient = FridgeApiClient()
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private val prefs: SharedPreferences? = context?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val tokenCipher: TokenCipher? = prefs?.let { TokenCipher(it) }
     private val outboxFile: File? = context?.let { File(it.filesDir, OUTBOX_FILE_NAME) }
+    private val snapshotFile: File? = context?.let { File(it.filesDir, SNAPSHOT_FILE_NAME) }
     private val outboxLock = Any()
     private var pendingOps: MutableList<PendingOp> = mutableListOf()
     /** localId -> serverId for IDs assigned by the backend during outbox replay. */
@@ -166,6 +172,8 @@ class FridgeRepository(
     private val shoppingQtyPending = Collections.synchronizedSet(mutableSetOf<String>())
 
     init {
+        context?.let { registerNetworkCallback(it) }
+        loadCachedSnapshot()
         refreshConnection()
     }
 
@@ -199,7 +207,7 @@ class FridgeRepository(
                 } else {
                     val obj = root
                     val opsArr: JSONArray = obj?.optJSONArray("ops") ?: legacyArr
-                        ?: JSONArray(obj?.toString().orEmpty())
+                        ?: runCatching { JSONArray(obj?.toString().orEmpty()) }.getOrDefault(JSONArray())
                     val map = mutableMapOf<String, String>()
                     obj?.optJSONObject("idMap")?.let { idMapJson ->
                         for (key in idMapJson.keys()) {
@@ -505,6 +513,11 @@ class FridgeRepository(
                     .onSuccess { body -> recordServerId(localId, extractServerId(body)) }
                     .map { }
             }
+            "inventory_delete" -> {
+                val itemId = resolveId(p.optString("itemId"))
+                    ?: return Result.failure(DeadLetterOp("Artikellöschung ohne auflösbare ID verworfen"))
+                apiClient.deleteInventoryItem(base, token, itemId).map { }
+            }
             "inventory_adjust" -> {
                 val itemId = resolveId(p.optString("itemId"))
                     ?: return Result.failure(DeadLetterOp("Mengenänderung ohne gültige Artikel-ID verworfen"))
@@ -626,9 +639,12 @@ class FridgeRepository(
                 if (localId != null && rejectUnsafeId(localId) == null) {
                     return Result.failure(DeadLetterOp("Ungültige Essensplan-ID in der Warteschlange verworfen"))
                 }
+                // Custom-title meals have no recipeId; only resolve it when present.
                 val rawRecipeId = p.optString("recipeId").takeIf { it.isNotBlank() }
-                val resolvedRecipeId = rawRecipeId?.let { resolveId(it) }
-                    ?: return Result.failure(DeadLetterOp("Essensplan-Eintrag ohne auflösbare Rezept-ID verworfen"))
+                val resolvedRecipeId = if (rawRecipeId == null) null else {
+                    resolveId(rawRecipeId)
+                        ?: return Result.failure(DeadLetterOp("Essensplan-Eintrag ohne auflösbare Rezept-ID verworfen"))
+                }
                 apiClient.createMealPlanEntry(
                     base, token,
                     MealPlanEntry(
@@ -747,6 +763,10 @@ class FridgeRepository(
                     if (plan.isFailure) add("Essensplan")
                     if (rcpts == null) add("Bons")
                 }
+                val updatedShopping = shop.getOrNull()?.let { apiClient.parseShopping(it) }
+                val updatedRecipes = rec?.let { syncRecipeStock(it, inv ?: _uiState.value.inventory) }
+                val updatedPlan = plan.getOrNull()
+                val updatedReceipts = rcpts
                 _uiState.update { state ->
                     val updatedInv = inv ?: state.inventory
                     stateGeneration++
@@ -754,12 +774,13 @@ class FridgeRepository(
                         connectionMode = ConnectionMode.LIVE,
                         sessionExpired = false,
                         inventory = updatedInv,
-                        shoppingList = shop.getOrNull()?.let { apiClient.parseShopping(it) } ?: state.shoppingList,
-                        recipes = syncRecipeStock(rec ?: state.recipes, updatedInv),
-                        mealPlan = plan.getOrNull() ?: state.mealPlan,
-                        receipts = rcpts ?: state.receipts
+                        shoppingList = updatedShopping ?: state.shoppingList,
+                        recipes = updatedRecipes ?: syncRecipeStock(state.recipes, updatedInv),
+                        mealPlan = updatedPlan ?: state.mealPlan,
+                        receipts = updatedReceipts ?: state.receipts
                     )
                 }
+                saveCachedSnapshot()
                 if (errors.isNotEmpty()) {
                     setStatus("Backend-Fehler beim Laden: ${errors.joinToString(", ")}")
                 }
@@ -772,6 +793,265 @@ class FridgeRepository(
 
     private fun isUnauthorized(error: Throwable?): Boolean =
         error?.message?.startsWith("HTTP 401") == true
+
+    // -----------------------------------------------------------------------
+    // Offline read cache & automatic reconnect
+    // -----------------------------------------------------------------------
+
+    /**
+     * Persists authoritative read data as a JSON snapshot so an offline launch
+     * still shows the last known inventory, shopping list, recipes, meal plan and receipts.
+     */
+    private fun saveCachedSnapshot() {
+        val file = snapshotFile ?: return
+        val state = _uiState.value
+        val json = JSONObject().apply {
+            put("inventory", JSONArray().apply {
+                state.inventory.forEach { item ->
+                    put(JSONObject().apply {
+                        put("id", item.id)
+                        put("name", item.name)
+                        put("category", item.category)
+                        put("location", item.location.name)
+                        put("quantity", item.quantity)
+                        put("unit", item.unit)
+                        put("daysUntilExpiry", item.daysUntilExpiry)
+                        if (item.barcode != null) put("barcode", item.barcode)
+                        put("isFavorite", item.isFavorite)
+                        put("minQuantity", item.minQuantity)
+                    })
+                }
+            })
+            put("shopping", JSONArray().apply {
+                state.shoppingList.forEach { item ->
+                    put(JSONObject().apply {
+                        put("id", item.id)
+                        put("name", item.name)
+                        put("category", item.category)
+                        put("quantity", item.quantity)
+                        put("unit", item.unit)
+                        put("checked", item.checked)
+                    })
+                }
+            })
+            put("recipes", JSONArray().apply {
+                state.recipes.forEach { recipe ->
+                    put(JSONObject().apply {
+                        put("id", recipe.id)
+                        put("title", recipe.title)
+                        put("durationMinutes", recipe.durationMinutes)
+                        put("servings", recipe.servings)
+                        put("instructions", recipe.instructions)
+                        put("description", recipe.description)
+                        put("expiringMatchCount", recipe.expiringMatchCount)
+                        put("expiringIngredients", JSONArray().apply {
+                            recipe.expiringIngredients.forEach { put(it) }
+                        })
+                        put("ingredients", JSONArray().apply {
+                            recipe.ingredients.forEach { ing ->
+                                put(JSONObject().apply {
+                                    put("name", ing.name)
+                                    put("amount", ing.amount)
+                                    put("inStock", ing.inStock)
+                                    put("quantity", ing.quantity)
+                                    put("unit", ing.unit)
+                                })
+                            }
+                        })
+                    })
+                }
+            })
+            put("mealPlan", JSONArray().apply {
+                state.mealPlan.forEach { entry ->
+                    put(JSONObject().apply {
+                        put("id", entry.id)
+                        put("date", entry.date.toString())
+                        put("mealType", entry.mealType.name)
+                        if (entry.recipeId != null) put("recipeId", entry.recipeId)
+                        put("title", entry.title)
+                        put("servings", entry.servings)
+                    })
+                }
+            })
+            put("receipts", JSONArray().apply {
+                state.receipts.forEach { receipt ->
+                    put(JSONObject().apply {
+                        put("id", receipt.id)
+                        put("store", receipt.store)
+                        put("dateLabel", receipt.dateLabel)
+                        put("totalEur", receipt.totalEur)
+                        put("fromOcr", receipt.fromOcr)
+                        put("items", JSONArray().apply {
+                            receipt.items.forEach { item ->
+                                put(JSONObject().apply {
+                                    put("name", item.name)
+                                    put("category", item.category)
+                                    put("priceEur", item.priceEur)
+                                })
+                            }
+                        })
+                    })
+                }
+            })
+        }
+        runCatching {
+            val tmp = File(file.parentFile, "${file.name}.tmp")
+            FileOutputStream(tmp).use { it.write(json.toString().toByteArray(Charsets.UTF_8)) }
+            runCatching {
+                Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE)
+            }.recoverCatching { err ->
+                if (err is java.nio.file.AtomicMoveNotSupportedException) {
+                    Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING)
+                } else throw err
+            }.onFailure { tmp.delete() }
+        }
+    }
+
+    /** Loads the last successful read snapshot on startup; corrupt snapshots are ignored. */
+    private fun loadCachedSnapshot() {
+        val file = snapshotFile ?: return
+        if (!file.exists()) return
+        runCatching {
+            val obj = JSONObject(file.readText())
+            val inventory = obj.optJSONArray("inventory")?.let { arr ->
+                (0 until arr.length()).mapNotNull { i ->
+                    val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                    InventoryItem(
+                        id = o.optString("id", "api-$i"),
+                        name = o.optString("name", "Artikel"),
+                        category = o.optString("category", "Sonstiges"),
+                        location = runCatching { StorageLocation.valueOf(o.optString("location")) }
+                            .getOrDefault(StorageLocation.KUEHLSCHRANK),
+                        quantity = o.optInt("quantity", 1),
+                        unit = o.optString("unit", "Stk"),
+                        daysUntilExpiry = o.optInt("daysUntilExpiry", 30),
+                        barcode = o.optString("barcode", "").takeIf { it.isNotBlank() },
+                        isFavorite = o.optBoolean("isFavorite", false),
+                        minQuantity = o.optInt("minQuantity", 0)
+                    )
+                }
+            }.orEmpty()
+            val shopping = obj.optJSONArray("shopping")?.let { arr ->
+                (0 until arr.length()).mapNotNull { i ->
+                    val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                    ShoppingItem(
+                        id = o.optString("id", "shop-$i"),
+                        name = o.optString("name", "Artikel"),
+                        category = o.optString("category", "Sonstiges"),
+                        quantity = o.optInt("quantity", 1),
+                        unit = o.optString("unit", "Stk"),
+                        checked = o.optBoolean("checked", false)
+                    )
+                }
+            }.orEmpty()
+            val recipes = obj.optJSONArray("recipes")?.let { arr ->
+                (0 until arr.length()).mapNotNull { i ->
+                    val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                    val ingredients = o.optJSONArray("ingredients")?.let { ia ->
+                        (0 until ia.length()).mapNotNull { j ->
+                            val io = ia.optJSONObject(j) ?: return@mapNotNull null
+                            RecipeIngredient(
+                                name = io.optString("name", "Zutat"),
+                                amount = io.optString("amount", ""),
+                                inStock = io.optBoolean("inStock", false),
+                                quantity = io.optDouble("quantity", 1.0),
+                                unit = io.optString("unit", "Stk")
+                            )
+                        }
+                    }.orEmpty()
+                    val expiring = o.optJSONArray("expiringIngredients")?.let { ea ->
+                        (0 until ea.length()).mapNotNull { k -> ea.optString(k, "").takeIf { it.isNotBlank() } }
+                    }.orEmpty()
+                    Recipe(
+                        id = o.optString("id", "rec-$i"),
+                        title = o.optString("title", "Rezept"),
+                        durationMinutes = o.optInt("durationMinutes", 20),
+                        servings = o.optInt("servings", 2),
+                        ingredients = ingredients,
+                        instructions = o.optString("instructions", ""),
+                        description = o.optString("description", ""),
+                        expiringMatchCount = o.optInt("expiringMatchCount", 0),
+                        expiringIngredients = expiring
+                    )
+                }
+            }.orEmpty()
+            val mealPlan = obj.optJSONArray("mealPlan")?.let { arr ->
+                (0 until arr.length()).mapNotNull { i ->
+                    val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                    val date = runCatching { LocalDate.parse(o.optString("date")) }
+                        .getOrDefault(LocalDate.now())
+                    MealPlanEntry(
+                        id = o.optString("id", "plan-$i"),
+                        date = date,
+                        mealType = runCatching { MealType.valueOf(o.optString("mealType")) }
+                            .getOrDefault(MealType.ABEND),
+                        recipeId = o.optString("recipeId", "").takeIf { it.isNotBlank() },
+                        title = o.optString("title", ""),
+                        servings = o.optInt("servings", 2)
+                    )
+                }
+            }.orEmpty()
+            val receipts = obj.optJSONArray("receipts")?.let { arr ->
+                (0 until arr.length()).mapNotNull { i ->
+                    val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                    val items = o.optJSONArray("items")?.let { ia ->
+                        (0 until ia.length()).mapNotNull { j ->
+                            val io = ia.optJSONObject(j) ?: return@mapNotNull null
+                            ReceiptLineItem(
+                                name = io.optString("name", "Artikel"),
+                                category = io.optString("category", "Sonstiges"),
+                                priceEur = io.optDouble("priceEur", 0.0)
+                            )
+                        }
+                    }.orEmpty()
+                    Receipt(
+                        id = o.optString("id", "rcpt-$i"),
+                        store = o.optString("store", "Supermarkt"),
+                        dateLabel = o.optString("dateLabel", ""),
+                        totalEur = o.optDouble("totalEur", 0.0),
+                        items = items,
+                        fromOcr = o.optBoolean("fromOcr", false)
+                    )
+                }
+            }.orEmpty()
+            _uiState.update {
+                it.copy(
+                    inventory = inventory,
+                    shoppingList = shopping,
+                    recipes = syncRecipeStock(recipes, inventory),
+                    mealPlan = mealPlan,
+                    receipts = receipts
+                )
+            }
+        }
+    }
+
+    /** Automatically retries connection when the device regains network access while OFFLINE. */
+    private fun registerNetworkCallback(context: Context) {
+        val cm = runCatching {
+            context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        }.getOrNull() ?: return
+        val request = NetworkRequest.Builder()
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .build()
+        runCatching {
+            cm.registerNetworkCallback(request, object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    if (_uiState.value.connectionMode == ConnectionMode.OFFLINE) {
+                        refreshConnection()
+                    }
+                }
+            })
+        }
+    }
+
+    /** Registers a new account on the configured backend and persists the returned session token. */
+    suspend fun registerAccount(username: String, password: String): Result<String> {
+        val (base, _) = currentBase()
+        return apiClient.registerAccount(base, username, password).onSuccess { token ->
+            setSessionToken(token)
+        }
+    }
 
     /** Persists a login session token and reloads backend data. */
     fun setSessionToken(token: String) {
@@ -1499,7 +1779,9 @@ class FridgeRepository(
         }
     }
 
-    fun completeShoppingTrip() {
+    fun completeShoppingTrip() = completeShoppingTrip(store = null, totalCents = null)
+
+    fun completeShoppingTrip(store: String? = null, totalCents: Int? = null) {
         val checkedItems = _uiState.value.shoppingList.filter { it.checked }
         if (checkedItems.isEmpty()) {
             setStatus("Bitte zuerst abgehakte Artikel auswählen")
@@ -1528,10 +1810,85 @@ class FridgeRepository(
         if (isLive()) {
             val (base, token) = currentBase()
             scope.launch {
-                apiClient.post(base, token, "/api/shopping/checkout", org.json.JSONObject())
+                val payload = JSONObject().apply {
+                    if (!store.isNullOrBlank()) put("store", store.trim())
+                    if (totalCents != null && totalCents >= 0) put("total_cents", totalCents)
+                }
+                apiClient.post(base, token, "/api/shopping/checkout", payload)
                     .onFailure { setStatus("Einkauf konnte nicht übernommen werden: ${it.message ?: "Unbekannter Fehler"}") }
                 refreshConnection()
             }
+        }
+    }
+
+    /** Deletes an inventory item on the backend (and locally), with an outbox op when offline. */
+    fun deleteInventoryItem(id: String) {
+        val previous = _uiState.value.inventory
+        val removed = previous.firstOrNull { it.id == id } ?: return
+        _uiState.update { state ->
+            val updated = state.inventory.filterNot { it.id == id }
+            state.copy(
+                inventory = updated,
+                recipes = syncRecipeStock(state.recipes, updated),
+                statusMessage = localOnlyStatus("${removed.name} gelöscht")
+            )
+        }
+        val serverId = resolveId(id)
+        if (isLive() && serverId != null) {
+            val (base, token) = currentBase()
+            val generation = stateGeneration
+            scope.launch {
+                apiClient.deleteInventoryItem(base, token, serverId)
+                    .onFailure { err ->
+                        failLiveWrite("Artikel", err, generation) {
+                            _uiState.update { it.copy(inventory = previous, recipes = syncRecipeStock(it.recipes, previous)) }
+                        }
+                    }
+                refreshConnection()
+            }
+        } else if (serverId != null) {
+            enqueue("inventory_delete", JSONObject().apply { put("itemId", id) })
+        } else {
+            synchronized(outboxLock) {
+                pendingOps.removeAll { op ->
+                    op.kind == "inventory_add" && op.payload.optString("id") == id
+                }
+            }
+            persistPendingOps()
+        }
+    }
+
+    /** Deletes a receipt on the backend (and locally). */
+    fun deleteReceipt(id: String, onResult: (Result<Unit>) -> Unit = {}) {
+        if (rejectUnsafeId(id) == null) {
+            onResult(Result.failure(IllegalArgumentException("Ungültige Bon-ID")))
+            return
+        }
+        val previous = _uiState.value.receipts
+        if (previous.none { it.id == id }) {
+            onResult(Result.failure(IllegalArgumentException("Bon nicht gefunden")))
+            return
+        }
+        _uiState.update { state ->
+            state.copy(
+                receipts = state.receipts.filterNot { it.id == id },
+                statusMessage = localOnlyStatus("Bon gelöscht")
+            )
+        }
+        val serverId = resolveId(id)
+        if (isLive() && serverId != null) {
+            val (base, token) = currentBase()
+            scope.launch {
+                val res = apiClient.deleteReceipt(base, token, serverId).map { }
+                res.onFailure { err ->
+                    _uiState.update { it.copy(receipts = previous) }
+                    setStatus("Bon konnte nicht gelöscht werden: ${describeConnectionError(err)}")
+                }
+                onResult(res)
+                refreshConnection()
+            }
+        } else {
+            onResult(Result.success(Unit))
         }
     }
 
@@ -1797,7 +2154,7 @@ class FridgeRepository(
         val (base, token) = currentBase()
         scope.launch {
             val remote = apiClient.parseRecipeText(base, token, rawText)
-            onResult(remote.onFailure { RecipeTextParser.parse(rawText) })
+            onResult(remote.recover { RecipeTextParser.parse(rawText) })
         }
     }
 
@@ -1816,10 +2173,6 @@ class FridgeRepository(
             setStatus("Bitte eine Rezept-URL eingeben")
             return
         }
-        if (!isLive()) {
-            setStatus("Hintergrund-Import benötigt eine Verbindung zum Backend")
-            return
-        }
         if (importJobPolling) {
             setStatus("Ein Rezept wird bereits im Hintergrund importiert…")
             return
@@ -1829,6 +2182,18 @@ class FridgeRepository(
         val (base, token) = currentBase()
         scope.launch {
             try {
+                if (_uiState.value.connectionMode == ConnectionMode.CHECKING) {
+                    // Startup probe may still be in flight; give it a brief chance to settle.
+                    for (i in 0 until 30) {
+                        if (isLive()) break
+                        if (_uiState.value.connectionMode == ConnectionMode.OFFLINE) break
+                        delay(100)
+                    }
+                }
+                if (!isLive()) {
+                    setStatus("Hintergrund-Import benötigt eine Verbindung zum Backend")
+                    return@launch
+                }
                 val submitted = apiClient.postRecipeImportAsync(base, token, trimmed)
                 if (submitted.isFailure) {
                     setStatus("Import konnte nicht gestartet werden: ${submitted.exceptionOrNull()?.message ?: "Unbekannter Fehler"}")
@@ -1869,8 +2234,12 @@ class FridgeRepository(
                         statusMessage = "Rezept-Import dauert länger als erwartet – bitte später erneut prüfen"
                     )
                 }
+            } catch (err: Throwable) {
+                setStatus("Hintergrund-Import fehlgeschlagen: ${err.message ?: "Unbekannter Fehler"}")
             } finally {
                 importJobPolling = false
+                // Never leave the "extracting…" banner stuck on any failure path.
+                _uiState.update { it.copy(backgroundBanner = null) }
             }
         }
     }
@@ -1943,7 +2312,9 @@ class FridgeRepository(
         }
     }
 
-    fun createWeeklyShoppingList() {
+    fun createWeeklyShoppingList() = createWeeklyShoppingList(startDate = null, endDate = null)
+
+    fun createWeeklyShoppingList(startDate: String? = null, endDate: String? = null) {
         if (_uiState.value.mealPlan.isEmpty()) {
             setStatus("Bitte zuerst Mahlzeiten für die Woche planen")
             return
@@ -1951,7 +2322,7 @@ class FridgeRepository(
         if (isLive()) {
             val (base, token) = currentBase()
             scope.launch {
-                val res = apiClient.mealPlanToShopping(base, token)
+                val res = apiClient.mealPlanToShopping(base, token, startDate, endDate)
                 if (res.isSuccess) {
                     setStatus("Wocheneinkauf erstellt")
                     refreshConnection()
@@ -2053,5 +2424,6 @@ class FridgeRepository(
         const val KEY_ALLOW_LAN_CLEARTEXT = "allow_lan_cleartext"
         const val KEY_SERVER_CONFIGURED = "server_configured"
         const val OUTBOX_FILE_NAME = "pending_ops.json"
+        const val SNAPSHOT_FILE_NAME = "cache_snapshot.json"
     }
 }

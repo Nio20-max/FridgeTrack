@@ -54,11 +54,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -103,7 +102,7 @@ fun RezepteScreen(
     var pendingDelete by remember { mutableStateOf<Recipe?>(null) }
     var photoStatus by remember { mutableStateOf<String?>(null) }
     var photoLoading by remember { mutableStateOf(false) }
-    var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
+    var pendingCameraUri by rememberSaveable { mutableStateOf<Uri?>(null) }
     var useLeftoversFirst by remember { mutableStateOf(false) }
 
     val displayedRecipes = remember(recipes, useLeftoversFirst) {
@@ -266,7 +265,7 @@ fun RezepteScreen(
                     onClick = { editorState = EditorTarget.New(null) },
                     shape = RoundedCornerShape(12.dp),
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = FridgeColors.TealFresh)
+                    colors = FridgeColors.accentButtonColors
                 ) {
                     Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(4.dp))
@@ -551,9 +550,12 @@ private fun RecipeDetailDialog(
     onEdit: () -> Unit,
     onDelete: () -> Unit
 ) {
-    var servings by remember(recipe.id) { mutableIntStateOf(recipe.servings) }
-    val checkedSteps = remember(recipe.id) { mutableStateListOf<Boolean>() }
+    var servings by remember(recipe.id) { mutableStateOf(recipe.servings) }
     val steps = recipe.instructionSteps
+    var checkedSteps by remember(recipe.id, steps) {
+        mutableStateOf(List(steps.size) { false })
+    }
+    var isSubmitting by remember { mutableStateOf(false) }
     val scale = servings.toDouble() / recipe.servings.coerceAtLeast(1).toDouble()
 
     AlertDialog(
@@ -649,17 +651,20 @@ private fun RecipeDetailDialog(
                 // Checkable numbered instructions
                 if (steps.isNotEmpty()) {
                     Text("Schritt-für-Schritt-Anleitung", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    while (checkedSteps.size < steps.size) checkedSteps.add(false)
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         steps.forEachIndexed { index, step ->
+                            val isChecked = checkedSteps.getOrElse(index) { false }
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .semantics(mergeDescendants = true) {
-                                        contentDescription = "Schritt ${index + 1}: $step, ${if (checkedSteps[index]) "erledigt" else "offen"}"
+                                        contentDescription = "Schritt ${index + 1}: $step, ${if (isChecked) "erledigt" else "offen"}"
                                     }
                                     .clickable {
-                                        checkedSteps[index] = !checkedSteps[index]
+                                        checkedSteps = checkedSteps.toMutableList().also {
+                                            while (it.size <= index) it.add(false)
+                                            it[index] = !isChecked
+                                        }
                                     }
                                     .heightIn(min = 48.dp)
                                     .padding(horizontal = 4.dp, vertical = 4.dp),
@@ -667,9 +672,9 @@ private fun RecipeDetailDialog(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Icon(
-                                    imageVector = if (checkedSteps[index]) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
+                                    imageVector = if (isChecked) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
                                     contentDescription = null,
-                                    tint = if (checkedSteps[index]) FridgeColors.TealFresh else FridgeColors.InkMuted,
+                                    tint = if (isChecked) FridgeColors.TealFresh else FridgeColors.InkMuted,
                                     modifier = Modifier.size(28.dp)
                                 )
                                 Surface(
@@ -687,7 +692,7 @@ private fun RecipeDetailDialog(
                                 Text(
                                     text = step,
                                     style = MaterialTheme.typography.bodyMedium,
-                                    color = if (checkedSteps[index]) FridgeColors.InkMuted else MaterialTheme.colorScheme.onSurface,
+                                    color = if (isChecked) FridgeColors.InkMuted else MaterialTheme.colorScheme.onSurface,
                                     modifier = Modifier.weight(1f)
                                 )
                             }
@@ -699,11 +704,16 @@ private fun RecipeDetailDialog(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(
                         onClick = onEdit,
+                        enabled = !isSubmitting,
                         modifier = Modifier.weight(1f),
                         shape = RoundedCornerShape(10.dp)
                     ) { Text("Bearbeiten") }
                     OutlinedButton(
-                        onClick = onDelete,
+                        onClick = {
+                            isSubmitting = true
+                            onDelete()
+                        },
+                        enabled = !isSubmitting,
                         modifier = Modifier.weight(1f),
                         shape = RoundedCornerShape(10.dp),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = FridgeColors.MagentaExpired)
@@ -718,7 +728,11 @@ private fun RecipeDetailDialog(
         confirmButton = {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(
-                    onClick = { onAddMissing(servings) },
+                    onClick = {
+                        isSubmitting = true
+                        onAddMissing(servings)
+                    },
+                    enabled = !isSubmitting,
                     shape = RoundedCornerShape(10.dp),
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = FridgeColors.TealFresh)
                 ) {
@@ -727,9 +741,13 @@ private fun RecipeDetailDialog(
                     Text("Auf Liste")
                 }
                 Button(
-                    onClick = { onMarkCooked(servings) },
+                    onClick = {
+                        isSubmitting = true
+                        onMarkCooked(servings)
+                    },
+                    enabled = !isSubmitting,
                     shape = RoundedCornerShape(10.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = FridgeColors.TealFresh)
+                    colors = FridgeColors.accentButtonColors
                 ) {
                     Icon(Icons.Default.Restaurant, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(4.dp))
@@ -760,7 +778,12 @@ private fun RecipeImportDialog(
         onDismissRequest = { if (!loading) onDismiss() },
         title = { Text("Rezept importieren", fontWeight = FontWeight.Bold) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 Text(
                     text = "URL (Chefkoch, Instagram Reel & Co.) oder fotografiere ein Rezept – Zutaten und Schritte werden vor dem Speichern im Editor geprüft.",
                     style = MaterialTheme.typography.bodySmall,
@@ -797,7 +820,7 @@ private fun RecipeImportDialog(
                         }
                     },
                     enabled = url.isNotBlank() && !loading,
-                    colors = ButtonDefaults.buttonColors(containerColor = FridgeColors.TealFresh),
+                    colors = FridgeColors.accentButtonColors,
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(10.dp)
                 ) { Text("Von URL importieren") }
@@ -856,18 +879,26 @@ private fun RecipeEditorDialog(
     }
     val existing = (target as? EditorTarget.Edit)?.recipe
 
-    var title by remember { mutableStateOf(prefill?.title ?: existing?.title ?: "") }
-    var servings by remember { mutableIntStateOf(prefill?.servings ?: existing?.servings ?: 2) }
-    var prepMinutes by remember { mutableIntStateOf(prefill?.prepMinutes ?: existing?.durationMinutes ?: 20) }
-    var cookMinutes by remember { mutableIntStateOf(prefill?.cookMinutes ?: 0) }
-    var description by remember { mutableStateOf(prefill?.description ?: existing?.description ?: "") }
-    var instructions by remember { mutableStateOf(prefill?.instructions ?: existing?.instructions ?: "") }
-    var ingredients by remember {
+    val editorKey = existing?.id ?: "new"
+    var title by remember(editorKey) { mutableStateOf(prefill?.title ?: existing?.title ?: "") }
+    var servingsText by remember(editorKey) {
+        mutableStateOf((prefill?.servings ?: existing?.servings ?: 2).toString())
+    }
+    var prepMinutesText by remember(editorKey) {
+        mutableStateOf((prefill?.prepMinutes ?: existing?.durationMinutes ?: 20).toString())
+    }
+    var cookMinutesText by remember(editorKey) {
+        mutableStateOf((prefill?.cookMinutes ?: 0).toString())
+    }
+    var description by remember(editorKey) { mutableStateOf(prefill?.description ?: existing?.description ?: "") }
+    var instructions by remember(editorKey) { mutableStateOf(prefill?.instructions ?: existing?.instructions ?: "") }
+    var ingredients by remember(editorKey) {
         mutableStateOf(
             prefill?.ingredients ?: existing?.ingredients ?: listOf(RecipeIngredient("", "1 Stk", false, 1.0, "Stk"))
         )
     }
-    var errorMessage by remember { mutableStateOf<String?>(null) }
+    var errorMessage by remember(editorKey) { mutableStateOf<String?>(null) }
+    var isSubmitting by remember(editorKey) { mutableStateOf(false) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -894,22 +925,22 @@ private fun RecipeEditorDialog(
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
-                        value = servings.toString(),
-                        onValueChange = { servings = it.filter { c -> c.isDigit() }.toIntOrNull()?.coerceAtLeast(1) ?: 1 },
+                        value = servingsText,
+                        onValueChange = { servingsText = it.filter { c -> c.isDigit() }.take(3) },
                         label = { Text("Personen") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         modifier = Modifier.weight(1f)
                     )
                     OutlinedTextField(
-                        value = prepMinutes.toString(),
-                        onValueChange = { prepMinutes = it.filter { c -> c.isDigit() }.toIntOrNull() ?: 0 },
+                        value = prepMinutesText,
+                        onValueChange = { prepMinutesText = it.filter { c -> c.isDigit() }.take(4) },
                         label = { Text("Vorbereitung (Min.)") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         modifier = Modifier.weight(1f)
                     )
                     OutlinedTextField(
-                        value = cookMinutes.toString(),
-                        onValueChange = { cookMinutes = it.filter { c -> c.isDigit() }.toIntOrNull() ?: 0 },
+                        value = cookMinutesText,
+                        onValueChange = { cookMinutesText = it.filter { c -> c.isDigit() }.take(4) },
                         label = { Text("Kochen (Min.)") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         modifier = Modifier.weight(1f)
@@ -974,10 +1005,12 @@ private fun RecipeEditorDialog(
         confirmButton = {
             Button(
                 onClick = {
+                    if (isSubmitting) return@Button
                     if (title.isBlank()) {
                         errorMessage = "Bitte einen Rezeptnamen eingeben"
                         return@Button
                     }
+                    isSubmitting = true
                     val parsedIngredients = ingredients.filter { it.name.isNotBlank() }.map { ing ->
                         val (qty, unit) = FridgeApiClient.parseAmount(ing.amount)
                         ing.copy(quantity = qty, unit = unit, amount = FridgeApiClient.formatAmount(qty, unit))
@@ -985,16 +1018,17 @@ private fun RecipeEditorDialog(
                     onSave(
                         RecipeDraft(
                             title = title.trim(),
-                            servings = servings,
-                            prepMinutes = prepMinutes,
-                            cookMinutes = cookMinutes,
+                            servings = servingsText.toIntOrNull()?.coerceAtLeast(1) ?: 2,
+                            prepMinutes = prepMinutesText.toIntOrNull() ?: 0,
+                            cookMinutes = cookMinutesText.toIntOrNull() ?: 0,
                             description = description.trim(),
                             ingredients = parsedIngredients,
                             instructions = instructions.trim()
                         )
                     )
                 },
-                colors = ButtonDefaults.buttonColors(containerColor = FridgeColors.TealFresh)
+                enabled = !isSubmitting,
+                colors = FridgeColors.accentButtonColors
             ) { Text("Speichern") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Abbrechen") } }

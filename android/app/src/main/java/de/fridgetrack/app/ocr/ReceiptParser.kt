@@ -3,6 +3,8 @@ package de.fridgetrack.app.ocr
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
 import android.net.Uri
 import com.googlecode.tesseract.android.TessBaseAPI
 import de.fridgetrack.app.model.Receipt
@@ -38,19 +40,43 @@ object ReceiptParser {
                 }
                 // PSM 6: assume a single uniform block of text (typical for receipts).
                 api.setPageSegMode(TessBaseAPI.PageSegMode.PSM_SINGLE_BLOCK)
-                val stream = context.contentResolver.openInputStream(uri)
-                    ?: return@withContext Result.failure(IllegalArgumentException("Foto konnte nicht gelesen werden"))
                 val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                stream.use { BitmapFactory.decodeStream(it, null, bounds) }
+                context.contentResolver.openInputStream(uri)?.use {
+                    BitmapFactory.decodeStream(it, null, bounds)
+                } ?: return@withContext Result.failure(IllegalArgumentException("Foto konnte nicht gelesen werden"))
                 val longest = maxOf(bounds.outWidth, bounds.outHeight)
                 if (longest <= 0) {
                     return@withContext Result.failure(IllegalArgumentException("Foto ist kein gültiges Bild"))
                 }
-                val sampleSize = maxOf(1, (longest + MAX_OCR_EDGE_PX - 1) / MAX_OCR_EDGE_PX)
-                val options = BitmapFactory.Options().apply { this.inSampleSize = sampleSize }
-                bitmap = context.contentResolver.openInputStream(uri)?.use {
-                    BitmapFactory.decodeStream(it, null, options)
+                // BitmapFactory only honours power-of-two inSampleSize values.
+                var sampleSize = 1
+                while (longest / sampleSize / 2 >= MAX_OCR_EDGE_PX) {
+                    sampleSize *= 2
+                }
+                val orientation = context.contentResolver.openInputStream(uri)?.use { input ->
+                    runCatching { ExifInterface(input).getAttributeInt(
+                        ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL
+                    ) }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+                } ?: ExifInterface.ORIENTATION_NORMAL
+                val rotationDegrees = when (orientation) {
+                    ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+                    ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+                    ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+                    else -> 0f
+                }
+                val decoded = context.contentResolver.openInputStream(uri)?.use {
+                    BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply {
+                        inSampleSize = sampleSize
+                    })
                 } ?: return@withContext Result.failure(IllegalArgumentException("Foto konnte nicht gelesen werden"))
+                bitmap = if (rotationDegrees == 0f) decoded else {
+                    val matrix = Matrix().apply { postRotate(rotationDegrees) }
+                    val rotated = Bitmap.createBitmap(
+                        decoded, 0, 0, decoded.width, decoded.height, matrix, true
+                    )
+                    if (rotated !== decoded) decoded.recycle()
+                    rotated
+                }
                 api.setImage(bitmap)
                 val text = api.getUTF8Text().orEmpty().trim()
                 Result.success(text)
@@ -117,13 +143,24 @@ object ReceiptParser {
             .map { it.trim() }
             .filter { it.isNotBlank() }
 
+        // Word boundaries avoid matching "NETTO" in "NETTOPREIS" or "DM" in "DM-MARKT"/"MILCHPRODUKTE".
         val knownStores = listOf("REWE", "EDEKA", "ALDI", "LIDL", "PENNY", "NETTO", "KAUFLAND", "DM", "ROSSMANN")
         val store = lines.firstOrNull { line ->
-            knownStores.any { storeName -> line.uppercase().contains(storeName) }
+            val upper = line.uppercase()
+            knownStores.any { storeName ->
+                Regex("""(?<![A-ZÄÖÜ0-9])${Regex.escape(storeName)}(?![A-ZÄÖÜ0-9])""")
+                    .containsMatchIn(upper)
+            }
         }?.take(28) ?: "Supermarkt (Bon-Scan)"
 
         val priceRegex = Regex("""(.+?)\s+(-?\d+[.,]\d{2})\s*[A-Z€*]*$""")
-        val ignoreKeywords = listOf("SUMME", "GESAMT", "TOTAL", "MWST", "STEUER", "BAR", "KARTE", "EC-", "VISA", "MASTERCARD", "RÜCKGELD", "ZAHLBETRAG")
+        val ignoreKeywords = listOf(
+            "SUMME", "ZWISCHENSUMME", "GESAMT", "TOTAL", "MWST", "UST", "STEUER",
+            "BAR", "KARTE", "EC-", "VISA", "MASTERCARD", "GIROCARD", "PAYBACK",
+            "RÜCKGELD", "ZAHLBETRAG", "GEGEBEN", "WECHSELGELD"
+        )
+        val totalKeywords = listOf("SUMME", "GESAMT", "TOTAL", "ZAHLBETRAG")
+        val boundaryKeywords = listOf("NETTO", "BRUTTO", "UST", "GEGEBEN", "WECHSELGELD", "GIROCARD", "PAYBACK")
 
         val parsedItems = mutableListOf<ReceiptLineItem>()
         var explicitTotal: Double? = null
@@ -134,11 +171,16 @@ object ReceiptParser {
             val price = match.groupValues[2].replace(",", ".").toDoubleOrNull() ?: continue
             val upper = rawName.uppercase()
 
-            if (upper.contains("SUMME") || upper.contains("GESAMT") || upper.contains("TOTAL") || upper.contains("ZAHLBETRAG")) {
+            if (upper.contains("ZWISCHENSUMME")) continue
+            if (totalKeywords.any { upper.contains(it) }) {
                 if (price > 0) explicitTotal = price
                 continue
             }
-            if (ignoreKeywords.any { upper.contains(it) } || price <= 0.0 || rawName.length < 2) {
+            val hasBoundaryIgnore = boundaryKeywords.any { keyword ->
+                Regex("""(?<![A-ZÄÖÜ0-9])${Regex.escape(keyword)}(?![A-ZÄÖÜ0-9])""")
+                    .containsMatchIn(upper)
+            }
+            if (hasBoundaryIgnore || ignoreKeywords.any { upper.contains(it) } || price <= 0.0 || rawName.length < 2) {
                 continue
             }
 

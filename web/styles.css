@@ -412,6 +412,13 @@ button.kpi-card.kpi-expired.active-filter { border-color: var(--plum); backgroun
 .search-box svg { width: 18px; height: 18px; color: var(--ink-muted); flex-shrink: 0; }
 .search-box input { border: none; outline: none; background: transparent; width: 100%; font-size: 0.9rem; }
 .search-box input:focus-visible { outline: 2px solid var(--teal); outline-offset: 2px; border-radius: var(--radius-sm); }
+.recipes-toolbar { display: flex; justify-content: flex-end; margin-bottom: var(--s4); }
+.recipes-toolbar .search-box { max-width: 360px; }
+.settings-card { margin-top: var(--s5); }
+.settings-actions { display: flex; flex-wrap: wrap; gap: var(--s2); }
+.import-mode-tabs { display: flex; gap: var(--s2); margin-bottom: var(--s4); }
+.import-mode-tab { flex: 1; }
+.import-text-row textarea { width: 100%; min-height: 140px; resize: vertical; }
 
 /* ==================== Inventory ==================== */
 .item-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: var(--s4); }
@@ -771,7 +778,9 @@ dialog.modal::backdrop { background: rgba(28, 25, 23, 0.5); backdrop-filter: blu
 .muted-text { color: var(--ink-muted); font-size: 0.88rem; }
 .toast-container { position: fixed; right: var(--s5); bottom: var(--s5); z-index: 100; display: flex; flex-direction: column; gap: var(--s2); max-width: min(360px, calc(100vw - 32px)); }
 .auth-overlay { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; background: rgba(0,0,0,.5); z-index: 1000; }
+.auth-overlay[hidden] { display: none !important; }
 .auth-card { background: var(--surface); color: var(--fg); padding: var(--s5); border-radius: var(--radius); width: min(360px, 90vw); box-shadow: 0 10px 30px rgba(0,0,0,.3); border: 1px solid var(--border); }
+.auth-hint { margin: 0 0 var(--s3); font-size: 0.86rem; }
 .auth-actions { display: flex; gap: .5rem; justify-content: flex-end; }
 .auth-error { color: var(--destructive); min-height: 1.2em; }
 .toast { background: var(--ink); color: #fff; padding: var(--s3) var(--s4); border-radius: var(--radius-sm); box-shadow: var(--shadow-md); font-size: 0.88rem; font-weight: 600; border-left: 4px solid var(--teal); }
@@ -803,7 +812,9 @@ dialog.modal::backdrop { background: rgba(28, 25, 23, 0.5); backdrop-filter: blu
   .bottom-nav {
     display: grid; grid-template-columns: repeat(6, 1fr);
     position: fixed; left: 0; right: 0; bottom: 0;
-    height: var(--bottom-nav-h); background: var(--surface);
+    height: auto;
+    min-height: calc(var(--bottom-nav-h) + env(safe-area-inset-bottom, 0px));
+    background: var(--surface);
     border-top: 1px solid var(--border); z-index: 30;
     padding-bottom: env(safe-area-inset-bottom, 0px);
   }

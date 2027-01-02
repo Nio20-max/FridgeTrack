@@ -37,7 +37,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextDecoration
@@ -60,6 +59,7 @@ fun EinkaufScreen(
 ) {
     var quickAddText by remember { mutableStateOf("") }
     var pendingDelete by remember { mutableStateOf<ShoppingItem?>(null) }
+    var isSubmitting by remember { mutableStateOf(false) }
     val checkedCount = shoppingList.count { it.checked }
 
     LazyColumn(
@@ -98,7 +98,7 @@ fun EinkaufScreen(
                     },
                     colors = IconButtonDefaults.filledIconButtonColors(
                         containerColor = FridgeColors.TealFresh,
-                        contentColor = Color.White
+                        contentColor = FridgeColors.onAccent
                     )
                 ) {
                     Icon(Icons.Default.Add, contentDescription = "Hinzufügen")
@@ -107,9 +107,13 @@ fun EinkaufScreen(
         }
         item {
             Button(
-                onClick = onCompleteTrip,
-                enabled = checkedCount > 0,
-                colors = ButtonDefaults.buttonColors(containerColor = FridgeColors.TealFresh),
+                onClick = {
+                    if (isSubmitting) return@Button
+                    isSubmitting = true
+                    onCompleteTrip()
+                },
+                enabled = checkedCount > 0 && !isSubmitting,
+                colors = FridgeColors.accentButtonColors,
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {

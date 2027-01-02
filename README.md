@@ -87,6 +87,10 @@ Open `http://localhost:8790` in your browser.
 | `FRIDGETRACK_PORT` | `8790` | Bind port |
 | `FRIDGETRACK_WEB_DIR` | `../web` | Static Web UI directory |
 | `FRIDGETRACK_APP_DIR` | `<db_dir>/app` | Directory for `latest.json` & `FridgeTrack.apk` self-updates |
+| `FRIDGETRACK_REGISTRATION_ENABLED` | `1` | In `accounts` mode: set to `0` / `false` / `no` / `off` to close self-registration (invite-only / existing accounts) |
+| `FRIDGETRACK_SESSION_TTL_SECONDS` | `86400` (24 h) | In `accounts` mode: Bearer session lifetime in seconds (minimum 60; invalid values fall back to 86400) |
+| `FRIDGETRACK_ALLOW_INSECURE_IMPORT` | *(unset)* | Opt-in (`1`, `true`, `yes`, `on`) to allow plain-HTTP / private-IP recipe & barcode import URLs; off by default for SSRF safety |
+| `FRIDGETRACK_DISABLE_YTDLP` | *(unset)* | Set to `1` / `true` / `yes` / `on` to disable `yt-dlp` Instagram Reel metadata extraction (forces embed/HTML fallback) |
 
 An unknown `FRIDGETRACK_AUTH_MODE` value fails startup closed — it never silently downgrades to `off`.
 

@@ -1,8 +1,17 @@
 .git
 __pycache__
 *.db
+*.db-shm
+*.db-wal
 .pytest_cache
+.venv
+.env
+*.keystore
+*.jks
+backend/test_api.py
 android
 website
 docs
+fastlane
+metadata
 .github

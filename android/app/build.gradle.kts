@@ -53,7 +53,14 @@ android {
     buildTypes {
         release {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("release")
+            // F-Droid builds unsigned release APKs with ./gradlew assembleRelease and no
+            // maintainer secrets. Attach the release signing config only when signing is
+            // explicitly requested (release.yml/ci exports FRIDGETRACK_KEYSTORE).
+            val wantsSignedRelease = System.getenv("FRIDGETRACK_KEYSTORE") != null ||
+                project.findProperty("fridgetrack.signRelease") == "true"
+            if (wantsSignedRelease) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -83,7 +90,11 @@ fun requiredReleaseSigningEnv(name: String): String =
         ?: throw GradleException("Missing required release-signing environment variable: $name")
 
 gradle.taskGraph.whenReady {
-    val wantsRelease = allTasks.any { task ->
+    // Fail closed only when release signing was requested. Unsigned F-Droid builds
+    // (assembleRelease without FRIDGETRACK_KEYSTORE) must succeed without secrets.
+    val wantsSignedRelease = System.getenv("FRIDGETRACK_KEYSTORE") != null ||
+        project.findProperty("fridgetrack.signRelease") == "true"
+    val wantsRelease = wantsSignedRelease && allTasks.any { task ->
         task.project == project && task.name.contains("Release", ignoreCase = true)
     }
     if (wantsRelease) {
@@ -138,6 +149,9 @@ dependencies {
 
     // Networking
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20250517")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
     debugImplementation("androidx.compose.ui:ui-test-manifest")

@@ -148,7 +148,7 @@ fun EmptyStateCard(
                 Spacer(modifier = Modifier.height(4.dp))
                 Button(
                     onClick = onAction,
-                    colors = ButtonDefaults.buttonColors(containerColor = FridgeColors.TealFresh),
+                    colors = FridgeColors.accentButtonColors,
                     shape = RoundedCornerShape(12.dp)
                 ) {
                     Text(actionLabel)
@@ -219,7 +219,10 @@ fun ConfirmDialog(
         confirmButton = {
             Button(
                 onClick = onConfirm,
-                colors = ButtonDefaults.buttonColors(containerColor = FridgeColors.MagentaExpired)
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = FridgeColors.MagentaExpired,
+                    contentColor = FridgeColors.onAccent
+                )
             ) { Text(confirmLabel) }
         },
         dismissButton = {

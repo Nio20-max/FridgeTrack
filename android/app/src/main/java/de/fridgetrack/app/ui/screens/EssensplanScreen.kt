@@ -17,6 +17,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CalendarMonth
@@ -137,7 +138,7 @@ fun EssensplanScreen(
                 Button(
                     onClick = { showPlanDialog = preferredPlanDate },
                     shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = FridgeColors.TealFresh)
+                    colors = FridgeColors.accentButtonColors
                 ) {
                     Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(4.dp))
@@ -343,6 +344,7 @@ private fun PlanMealDialog(
     var selectedRecipeId by remember { mutableStateOf<String?>(null) }
     var customTitle by remember { mutableStateOf("") }
     var servings by remember { mutableStateOf(2) }
+    var isSubmitting by remember { mutableStateOf(false) }
 
     val selectedRecipe = recipes.firstOrNull { it.id == selectedRecipeId }
     val effectiveTitle = selectedRecipe?.title ?: customTitle.trim()
@@ -352,7 +354,9 @@ private fun PlanMealDialog(
         title = { Text("Mahlzeit planen", fontWeight = FontWeight.Bold) },
         text = {
             Column(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text("Datum wählen", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
@@ -381,7 +385,12 @@ private fun PlanMealDialog(
                 }
 
                 Text("Mahlzeit", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
                     MealType.entries.forEach { type ->
                         FilterChip(
                             selected = mealType == type,
@@ -397,19 +406,22 @@ private fun PlanMealDialog(
 
                 if (recipes.isNotEmpty()) {
                     Text("Rezept auswählen (optional)", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        item {
-                            FilterChip(
-                                selected = selectedRecipeId == null,
-                                onClick = { selectedRecipeId = null },
-                                label = { Text("Eigener Titel", style = MaterialTheme.typography.labelSmall) },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = FridgeColors.TealFreshContainer,
-                                    selectedLabelColor = FridgeColors.TealFreshOnContainer
-                                )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        FilterChip(
+                            selected = selectedRecipeId == null,
+                            onClick = { selectedRecipeId = null },
+                            label = { Text("Eigener Titel", style = MaterialTheme.typography.labelSmall) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = FridgeColors.TealFreshContainer,
+                                selectedLabelColor = FridgeColors.TealFreshOnContainer
                             )
-                        }
-                        items(recipes, key = { it.id }) { r ->
+                        )
+                        recipes.forEach { r ->
                             FilterChip(
                                 selected = selectedRecipeId == r.id,
                                 onClick = {
@@ -469,6 +481,8 @@ private fun PlanMealDialog(
         confirmButton = {
             Button(
                 onClick = {
+                    if (isSubmitting) return@Button
+                    isSubmitting = true
                     onSave(
                         MealPlanEntry(
                             id = "",
@@ -480,8 +494,8 @@ private fun PlanMealDialog(
                         )
                     )
                 },
-                enabled = effectiveTitle.isNotBlank(),
-                colors = ButtonDefaults.buttonColors(containerColor = FridgeColors.TealFresh)
+                enabled = effectiveTitle.isNotBlank() && !isSubmitting,
+                colors = FridgeColors.accentButtonColors
             ) { Text("Speichern") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Abbrechen") } }

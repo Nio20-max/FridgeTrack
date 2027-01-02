@@ -23,7 +23,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.ExpandLess
@@ -50,6 +52,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -82,23 +85,30 @@ fun AusgabenScreen(
     var showTextImportDialog by remember { mutableStateOf(false) }
     var ocrStatus by remember { mutableStateOf<String?>(null) }
     var ocrLoading by remember { mutableStateOf(false) }
-    var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
+    var pendingCameraUri by rememberSaveable { mutableStateOf<Uri?>(null) }
+    var isSubmitting by remember { mutableStateOf(false) }
 
     fun runOcr(uri: Uri) {
         ocrLoading = true
         ocrStatus = "Lokale OCR analysiert Bon…"
         scope.launch {
-            val result = PhotoOcr.recognizeText(context, uri)
-            ocrLoading = false
-            result.onSuccess { text ->
-                if (text.isNotBlank()) {
-                    ocrStatus = null
-                    onImportReceiptText(text)
-                } else {
-                    ocrStatus = "Kein Text auf dem Bon erkannt. Bitte schärfer fotografieren oder Bon-Text eingeben."
+            try {
+                val result = PhotoOcr.recognizeText(context, uri)
+                ocrLoading = false
+                result.onSuccess { text ->
+                    if (text.isNotBlank()) {
+                        ocrStatus = null
+                        onImportReceiptText(text)
+                    } else {
+                        ocrStatus = "Kein Text auf dem Bon erkannt. Bitte schärfer fotografieren oder Bon-Text eingeben."
+                    }
+                }.onFailure { err ->
+                    ocrStatus = "OCR-Fehler: ${err.localizedMessage ?: "Unbekannt"}"
                 }
-            }.onFailure { err ->
-                ocrStatus = "OCR-Fehler: ${err.localizedMessage ?: "Unbekannt"}"
+            } finally {
+                if (uri.authority == "${context.packageName}.fileprovider") {
+                    PhotoOcr.deleteTempPhoto(context, uri)
+                }
             }
         }
     }
@@ -196,7 +206,7 @@ fun AusgabenScreen(
                     Button(
                         onClick = { launchReceiptCamera() },
                         enabled = !ocrLoading,
-                        colors = ButtonDefaults.buttonColors(containerColor = FridgeColors.TealFresh),
+                        colors = FridgeColors.accentButtonColors,
                         shape = RoundedCornerShape(12.dp),
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp),
                         modifier = Modifier.weight(1f).heightIn(min = 48.dp)
@@ -337,7 +347,12 @@ fun AusgabenScreen(
             onDismissRequest = { showTextImportDialog = false },
             title = { Text("Bon-Text importieren (OCR-Parser)", fontWeight = FontWeight.Bold) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     Text(
                         text = "Füge den erkannten Bon-Text ein oder tippe Positionen ein:",
                         style = MaterialTheme.typography.bodySmall,
@@ -355,10 +370,12 @@ fun AusgabenScreen(
             confirmButton = {
                 Button(
                     onClick = {
+                        if (isSubmitting) return@Button
+                        isSubmitting = true
                         onImportReceiptText(rawText)
                         showTextImportDialog = false
                     },
-                    enabled = rawText.isNotBlank()
+                    enabled = rawText.isNotBlank() && !isSubmitting
                 ) {
                     Text("Bon verbuchen")
                 }

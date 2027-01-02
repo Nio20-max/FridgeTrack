@@ -19,7 +19,7 @@ jobs:
       FRIDGETRACK_KEYSTORE_BASE64: ${{ secrets.FRIDGETRACK_KEYSTORE_BASE64 }}
       FRIDGETRACK_KEYSTORE_PASSWORD: ${{ secrets.FRIDGETRACK_KEYSTORE_PASSWORD }}
       FRIDGETRACK_KEY_PASSWORD: ${{ secrets.FRIDGETRACK_KEY_PASSWORD }}
-      FRIDGETRACK_KEY_ALIAS: fridgetrack  # non-secret alias of the release key
+      FRIDGETRACK_KEY_ALIAS: ${{ secrets.FRIDGETRACK_KEY_ALIAS || 'fridgetrack' }}  # non-secret alias of the release key
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -155,7 +155,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # Create as a draft first; only publish after the in-app updater
+          # contract (asset name, digest, HTTPS URL, sha256sums.txt) verifies.
           gh release create "$RELEASE_TAG" \
+            --draft \
             --title "$RELEASE_TAG" \
             --generate-notes \
             "$RUNNER_TEMP/release/FridgeTrack.apk" \
@@ -199,5 +202,8 @@ jobs:
               sys.exit(f"::error::APK browser_download_url must be HTTPS on github.com, got {apk.get('browser_download_url')!r}")
           if not any(a.get("name") == "sha256sums.txt" for a in assets):
               sys.exit("::error::Missing sha256sums.txt release asset")
-          print("Verified published release assets: one FridgeTrack.apk with matching digest and HTTPS github.com URL, plus sha256sums.txt.")
+          print("Verified draft release assets: one FridgeTrack.apk with matching digest and HTTPS github.com URL, plus sha256sums.txt.")
           PY
+
+          # Only now make the verified release public.
+          gh release edit "$RELEASE_TAG" --draft=false

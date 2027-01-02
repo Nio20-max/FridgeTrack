@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <meta name="theme-color" content="#0f766e">
   <meta name="description" content="FridgeTrack — Kühlschrank, Essensplan, Rezepte, Einkaufsliste & Ausgaben im Blick.">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' https: data: blob: http://localhost:* http://127.0.0.1:* http://[::1]:*; connect-src 'self'; media-src 'self' blob:; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' https: data: blob: http://localhost:* http://127.0.0.1:* http://[::1]:*; connect-src 'self'; media-src 'self' blob:; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self'">
   <title>FridgeTrack — Küche & Vorrat</title>
   <link rel="manifest" href="manifest.json">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230f766e'/%3E%3Crect x='18' y='10' width='28' height='44' rx='5' fill='none' stroke='%23fff' stroke-width='4'/%3E%3Cline x1='18' y1='28' x2='46' y2='28' stroke='%23fff' stroke-width='3'/%3E%3C/svg%3E">
@@ -206,6 +206,13 @@
             </div>
           </div>
 
+          <div class="recipes-toolbar">
+            <div class="search-box">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+              <input type="search" id="recipe-search" placeholder="Rezepte durchsuchen…" aria-label="Rezepte durchsuchen">
+            </div>
+          </div>
+
           <div id="recipes-list" class="recipes-grid" aria-live="polite"></div>
         </section>
 
@@ -277,9 +284,27 @@
             <div class="card"><div class="card-header"><h2>Ausgaben pro Monat</h2></div><div id="chart-months" class="chart-box"></div></div>
           </div>
 
+          <div class="card" id="card-by-store" hidden>
+            <div class="card-header"><h2>Ausgaben nach Laden</h2></div>
+            <div id="chart-stores" class="chart-box"></div>
+          </div>
+
           <div class="card">
             <div class="card-header"><h2>Letzte Kassenbons</h2></div>
             <div id="receipts-list" class="receipts-list" aria-live="polite"></div>
+          </div>
+
+          <div class="card settings-card" id="data-settings-card">
+            <div class="card-header"><h2>Daten &amp; Konto</h2></div>
+            <div class="modal-body">
+              <p class="muted-text">Exportiere deine Daten als JSON oder verwalte deine Sitzungen.</p>
+              <div class="settings-actions">
+                <button type="button" class="btn btn-secondary" id="btn-export-json">JSON-Export herunterladen</button>
+                <button type="button" class="btn btn-secondary" id="btn-logout-all-devices" hidden>Alle Geräte abmelden</button>
+                <button type="button" class="btn btn-danger-outline" id="btn-delete-account" hidden>Konto &amp; Daten löschen</button>
+              </div>
+              <p id="settings-error" class="auth-error muted-text" role="alert"></p>
+            </div>
           </div>
         </section>
 
@@ -539,13 +564,23 @@
     </form>
   </dialog>
 
-  <!-- Import Recipe from URL -->
+  <!-- Import Recipe from URL or pasted text -->
   <dialog id="modal-import-recipe" class="modal" aria-labelledby="modal-import-title">
     <form method="dialog" id="form-import-recipe" class="modal-box">
-      <div class="modal-header"><h2 id="modal-import-title">Rezept von URL importieren</h2><button type="button" class="btn btn-icon btn-ghost modal-close" data-close="modal-import-recipe" aria-label="Schließen">✕</button></div>
+      <div class="modal-header"><h2 id="modal-import-title">Rezept importieren</h2><button type="button" class="btn btn-icon btn-ghost modal-close" data-close="modal-import-recipe" aria-label="Schließen">✕</button></div>
       <div class="modal-body">
-        <p class="muted-text">Füge einen Rezept-Link ein (z. B. von Chefkoch oder Instagram). Wir laden die Zutaten und Schritte und öffnen das Rezept zur Kontrolle vor dem Speichern.</p>
-        <div class="form-row"><label for="import-url">Rezept-URL *</label><input type="url" id="import-url" required placeholder="https://www.chefkoch.de/... oder Instagram Reel Link"></div>
+        <div class="import-mode-tabs" role="tablist" aria-label="Import-Methode">
+          <button type="button" class="btn btn-secondary import-mode-tab active" id="btn-import-mode-url" role="tab" aria-selected="true">Von URL</button>
+          <button type="button" class="btn btn-secondary import-mode-tab" id="btn-import-mode-text" role="tab" aria-selected="false">Text einfügen</button>
+        </div>
+        <div id="import-url-section">
+          <p class="muted-text">Füge einen Rezept-Link ein (z. B. von Chefkoch oder Instagram). Wir laden die Zutaten und Schritte und öffnen das Rezept zur Kontrolle vor dem Speichern.</p>
+          <div class="form-row"><label for="import-url">Rezept-URL *</label><input type="url" id="import-url" placeholder="https://www.chefkoch.de/... oder Instagram Reel Link"></div>
+        </div>
+        <div id="import-text-section" hidden>
+          <p class="muted-text">Füge Rezepttext mit Titel, Zutaten und Schritten ein. Das Rezept wird zur Kontrolle vor dem Speichern geöffnet.</p>
+          <div class="form-row import-text-row"><label for="import-text">Rezepttext *</label><textarea id="import-text" rows="8" placeholder="Titel&#10;Zutaten&#10;- 200 g Mehl&#10;Zubereitung&#10;1. Alles vermengen…"></textarea></div>
+        </div>
         <div id="import-error" class="inline-alert dismissible-alert" role="alert" hidden>
           <span class="inline-alert-text"></span>
           <button type="button" class="inline-alert-dismiss" data-dismiss-alert aria-label="Fehlermeldung schließen">✕</button>
@@ -616,10 +651,16 @@
   <div id="auth-overlay" class="auth-overlay" hidden>
     <div class="auth-card" role="dialog" aria-modal="true" aria-labelledby="auth-title">
       <h2 id="auth-title">Anmelden</h2>
+      <p id="auth-hint" class="auth-hint muted-text" hidden></p>
       <form id="auth-form">
-        <div class="form-row"><label for="auth-username">Benutzername</label><input id="auth-username" type="text" autocomplete="username" required></div>
-        <div class="form-row"><label for="auth-password">Passwort</label><input id="auth-password" type="password" autocomplete="current-password" required minlength="10"></div>
-        <div class="form-row" id="auth-confirm-row" hidden><label for="auth-password2">Passwort wiederholen</label><input id="auth-password2" type="password" autocomplete="new-password" minlength="10"></div>
+        <div id="auth-credentials">
+          <div class="form-row"><label for="auth-username">Benutzername</label><input id="auth-username" type="text" autocomplete="username" required></div>
+          <div class="form-row"><label for="auth-password">Passwort</label><input id="auth-password" type="password" autocomplete="current-password" required minlength="10"></div>
+          <div class="form-row" id="auth-confirm-row" hidden><label for="auth-password2">Passwort wiederholen</label><input id="auth-password2" type="password" autocomplete="new-password" minlength="10"></div>
+        </div>
+        <div id="auth-token-row" hidden>
+          <div class="form-row"><label for="auth-token">API-Token (Bearer)</label><input id="auth-token" type="password" autocomplete="off" spellcheck="false" placeholder="FRIDGETRACK-Token einfügen"></div>
+        </div>
         <p id="auth-error" class="auth-error muted-text" role="alert"></p>
         <div class="auth-actions">
           <button type="button" class="btn btn-secondary" id="auth-toggle-mode">Registrieren</button>

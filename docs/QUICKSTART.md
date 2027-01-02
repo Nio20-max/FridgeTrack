@@ -45,7 +45,7 @@ Stoppen: `docker compose down` (Daten bleiben im Volume `fridgetrack_data` erhal
 Browser: **http://localhost:8790**
 
 Die installierbare Web-App ist komplett auf Deutsch: Vorrat, Einkaufsliste, Rezepte, Ausgaben,
-Meal-Plan, Barcode-Scan (manuell oder per Kamera).Für den Handy-Homescreen:
+Meal-Plan, Barcode-Scan (manuell oder per Kamera). Für den Handy-Homescreen:
 URL im Browser öffnen → „Zum Startbildschirm hinzufügen“.
 
 ## 3. Android-App installieren & verbinden
@@ -111,6 +111,8 @@ doppeltes Top-Level-`volumes:` und `fridgetrack_data` bleibt erhalten):
 services:
   caddy:
     image: caddy:2-alpine
+    # Im gemeinsamen Compose-Netzwerk erreicht Caddy den Container unter
+    # seinem Service-Namen (nicht 127.0.0.1, das wäre Caddy selbst).
     restart: unless-stopped
     ports:
       - "80:80"
@@ -126,6 +128,16 @@ volumes:
   fridgetrack_data:
   caddy_data:
   caddy_config:
+```
+
+In der `Caddyfile` für Caddy **im Docker** muss das Ziel der Service-Name sein
+(`127.0.0.1` wäre der Caddy-Container selbst):
+
+```caddyfile
+fridgetrack.example.com {
+    encode gzip
+    reverse_proxy fridgetrack:8790
+}
 ```
 
 Starten mit `docker compose -f docker-compose.yml -f docker-compose.caddy.yml up -d`.
@@ -188,14 +200,27 @@ Alle Daten liegen im benannten Volume `fridgetrack_data` (`/data` im Container).
 
 **Empfohlen: konsistentes SQLite-Online-Backup** (auch bei laufendem Container):
 
+Der Container enthält kein `sqlite3`-CLI und läuft als Nicht-Root `fridgetrack` (UID 10001).
+Nutze daher die Python-Standardbibliothek `sqlite3.Connection.backup()` direkt im Container:
+
 ```bash
 mkdir -p backups
-docker compose exec -T fridgetrack \
-  sh -c 'command -v sqlite3 >/dev/null || (apt-get update && apt-get install -y --no-install-recommends sqlite3); \
-         sqlite3 "$FRIDGETRACK_DB_PATH" ".backup /data/backup.db"'
-docker cp fridgetrack:/data/backup.db backups/fridgetrack-$(date +%F).db
-docker compose exec -T fridgetrack rm -f /data/backup.db
+for db in $(docker compose exec -T fridgetrack \
+  python3 -c 'import glob, os; print("\n".join(sorted([os.environ["FRIDGETRACK_DB_PATH"]] + glob.glob("/data/users/*/fridgetrack.db"))))'); do
+  name="$(basename "$(dirname "$db")")-$(basename "$db")"
+  docker compose exec -T fridgetrack \
+    python3 -c 'import sqlite3, sys; src = sqlite3.connect(sys.argv[1]); dst = sqlite3.connect(sys.argv[2]); src.backup(dst); dst.close(); src.close()' \
+    "$db" "/data/backup.db"
+  docker cp "fridgetrack:/data/backup.db" "backups/fridgetrack-$(date +%F)-${name}"
+  docker compose exec -T fridgetrack rm -f /data/backup.db
+done
 ```
+
+Im Standardmodus (`off`/`token`) wird nur `/data/fridgetrack.db` gesichert. Im
+`accounts`-Modus liegt zusätzlich pro Konto eine eigene Datenbank unter
+`/data/users/*/fridgetrack.db` — die obige Schleife sichert **alle** diese
+Nutzer-DBs mit. Alternativ kann im `accounts`-Modus das komplette Volume
+gesichert werden (siehe nächste Methode).
 
 **Alternative: komplettes Volume sichern** (Container kurz stoppen für konsistenten Stand):
 

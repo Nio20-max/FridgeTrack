@@ -149,6 +149,11 @@ fun FridgeTrackApp(
         }
     }
 
+    LaunchedEffect(state.settings.allowLanCleartext) {
+        apiClient.setAllowLanCleartext(state.settings.allowLanCleartext)
+    }
+    apiClient.setAllowLanCleartext(state.settings.allowLanCleartext)
+
     if (needsLogin) {
         LoginScreen(
             settings = state.settings,
@@ -245,16 +250,20 @@ fun FridgeTrackApp(
         },
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         floatingActionButton = {
-            FloatingActionButton(
-                onClick = { navController.navigate("scannen") },
-                containerColor = FridgeColors.TealFresh,
-                contentColor = androidx.compose.ui.graphics.Color.White,
-                shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Default.QrCodeScanner,
-                    contentDescription = "Scannen"
-                )
+            if (currentRoute != "scannen") {
+                FloatingActionButton(
+                    onClick = {
+                        navController.navigate("scannen") { launchSingleTop = true }
+                    },
+                    containerColor = FridgeColors.TealFresh,
+                    contentColor = FridgeColors.onAccent,
+                    shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.QrCodeScanner,
+                        contentDescription = "Scannen"
+                    )
+                }
             }
         },
         bottomBar = {
@@ -478,7 +487,10 @@ fun FridgeTrackApp(
                         onboardingDismissed = true
                         showSettingsDialog = true
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = FridgeColors.TealFresh),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = FridgeColors.TealFresh,
+                        contentColor = FridgeColors.onAccent
+                    ),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(stringResource(R.string.onboarding_server_action))
@@ -514,6 +526,7 @@ private fun SettingsDialog(
     var updateStatus by remember { mutableStateOf<String?>(null) }
     var availableRelease by remember { mutableStateOf<FridgeApiClient.AppRelease?>(null) }
     var updateProgress by remember { mutableStateOf<Int?>(null) }
+    var isDownloading by remember { mutableStateOf(false) }
 
     fun checkForUpdates() {
         updateStatus = "Suche nach Updates…"
@@ -577,6 +590,8 @@ private fun SettingsDialog(
             updateStatus = "Kein SHA-256-Prüfwert im Release vorhanden – Installation abgebrochen. Bitte Release mit Asset-Digest veröffentlichen."
             return
         }
+        if (isDownloading) return
+        isDownloading = true
         val destFile = File(context.cacheDir, "updates/FridgeTrack.apk")
         updateStatus = "Lade Update herunter…"
         updateProgress = 0
@@ -584,6 +599,7 @@ private fun SettingsDialog(
             apiClient.downloadApk(apkUrl, destFile, release.sha256) { pct -> updateProgress = pct }
                 .onSuccess { file ->
                     updateProgress = null
+                    isDownloading = false
                     // Refuse APKs signed with a different certificate (e.g. F-Droid builds):
                     // Android would reject the install as INSTALL_FAILED_UPDATE_INCOMPATIBLE.
                     if (!FridgeApiClient.verifyApkSigningCertificate(context, file)) {
@@ -606,6 +622,7 @@ private fun SettingsDialog(
                 }
                 .onFailure { err ->
                     updateProgress = null
+                    isDownloading = false
                     updateStatus = "Download fehlgeschlagen: ${describeConnectionError(err)}"
                 }
         }
@@ -707,10 +724,22 @@ private fun SettingsDialog(
                 ) {
                     Button(
                         onClick = { downloadAndInstall(release) },
-                        colors = ButtonDefaults.buttonColors(containerColor = FridgeColors.TealFresh),
+                        enabled = !isDownloading,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = FridgeColors.TealFresh,
+                            contentColor = FridgeColors.onAccent
+                        ),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text("Update herunterladen & installieren")
+                        if (isDownloading) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = FridgeColors.onAccent
+                            )
+                        } else {
+                            Text("Update herunterladen & installieren")
+                        }
                     }
                     if (release.changelog.isNotBlank()) {
                         Text(
@@ -820,7 +849,10 @@ private fun ServerSettingsFields(
             Button(
                 onClick = { saveAndTest() },
                 enabled = !testing,
-                colors = ButtonDefaults.buttonColors(containerColor = FridgeColors.TealFresh)
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = FridgeColors.TealFresh,
+                    contentColor = FridgeColors.onAccent
+                )
             ) {
                 Text("Speichern & Testen")
             }

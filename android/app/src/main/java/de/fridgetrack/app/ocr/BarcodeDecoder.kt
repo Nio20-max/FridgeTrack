@@ -24,7 +24,7 @@ import java.nio.ByteBuffer
  * source of stride/pixelStride bugs and OOM on high-resolution frames).
  */
 object BarcodeDecoder {
-    private const val MAX_FRAME_PIXELS = 2_000_000
+    private const val MAX_FRAME_PIXELS = 3_000_000
     private const val MAX_BITMAP_PIXELS = 4_000_000
 
     private val supportedFormats = listOf(
@@ -91,14 +91,14 @@ object BarcodeDecoder {
                 val yBuffer = yPlane.buffer.duplicate()
                 // Validate stride/limit before touching the native-backed buffer.
                 val rowStride = yPlane.rowStride
-                val ySize = rowStride * height
-                if (rowStride < width || ySize <= 0 || yBuffer.remaining() < ySize) return null
+                // The last row needs only `width` valid bytes, no trailing stride padding.
+                val minRequired = rowStride * (height - 1) + width
+                if (rowStride < width || minRequired <= 0 || yBuffer.remaining() < minRequired) return null
                 // Compact to a contiguous width*height luminance buffer (rowStride may exceed width).
                 val yData = ByteArray(width * height)
-                val rowBytes = ByteArray(rowStride)
                 for (row in 0 until height) {
-                    yBuffer.get(rowBytes)
-                    System.arraycopy(rowBytes, 0, yData, row * width, width)
+                    yBuffer.position(row * rowStride)
+                    yBuffer.get(yData, row * width, width)
                 }
                 val rotated = rotateYPlane(yData, width, height, rotation)
                 val outWidth = if (rotation == 90 || rotation == 270) height else width
@@ -126,7 +126,15 @@ object BarcodeDecoder {
                     maxOf(1, longest / maxEdge)
                 } else 1
                 val options = BitmapFactory.Options().apply { inSampleSize = sampleSize }
-                val bitmap = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, options) ?: return null
+                val decoded = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, options) ?: return null
+                val bitmap = if (rotation == 0) decoded else {
+                    val matrix = android.graphics.Matrix().apply { postRotate(rotation.toFloat()) }
+                    val rotated = Bitmap.createBitmap(
+                        decoded, 0, 0, decoded.width, decoded.height, matrix, true
+                    )
+                    if (rotated !== decoded) decoded.recycle()
+                    rotated
+                }
                 try {
                     decode(bitmap)
                 } finally {
