@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-FROM python:3.14-slim
+FROM python:3.15-slim
 
 # Optional Instagram Reel / yt-dlp recipe extraction (off by default).
 # Build with: docker compose build --build-arg INSTALL_YT_DLP=1
