@@ -1,8 +1,8 @@
 # Exact pins matching the tested pytest environment (Python 3.14.10).
 # For production installs, additionally pin with hashes (`pip install --require-hashes
 # -r requirements.lock`) or install from a locked Nix/uv lockfile.
-fastapi==0.141.1
+fastapi==0.170.4
 uvicorn[standard]==0.58.0
-pydantic==2.13.4
-pytest==9.1.1
+pydantic==2.14.4
+pytest==9.2.0
 httpx==0.29.0
