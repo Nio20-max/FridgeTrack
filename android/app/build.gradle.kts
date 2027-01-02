@@ -144,7 +144,7 @@ dependencies {
     implementation("androidx.camera:camera-view:$cameraXVersion")
 
     // FOSS barcode scanning (ZXing core, Apache-2.0) and OCR (tess-two, Apache-2.0)
-    implementation("com.google.zxing:core:3.5.3")
+    implementation("com.google.zxing:core:3.6.0")
     implementation("com.rmtheis:tess-two:9.1.0")
 
     // Networking
