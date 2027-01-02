@@ -19,7 +19,8 @@ services:
     environment:
       # off = no login (trusted LAN / reverse proxy only)
       # token = single shared Bearer token (FRIDGETRACK_API_TOKEN required)
-      # accounts = multi-user accounts (HTTPS + FRIDGETRACK_AUTH_ORIGIN required)
+      # accounts = optional self-hosted multi-user accounts for LAN/VPN
+      #            (HTTPS + FRIDGETRACK_AUTH_ORIGIN required; off by default)
       FRIDGETRACK_AUTH_MODE: "off"
       FRIDGETRACK_DATA_DIR: "/data"
       FRIDGETRACK_DB_PATH: "/data/fridgetrack.db"
@@ -33,7 +34,7 @@ services:
       # FRIDGETRACK_API_TOKEN: "replace-with-a-long-random-secret"
     restart: unless-stopped
     healthcheck:
-      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8790/api/health"]
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8790/api/health', timeout=4)"]
       interval: 30s
       timeout: 5s
       retries: 3

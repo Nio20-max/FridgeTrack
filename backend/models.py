@@ -32,7 +32,7 @@ ExpiryStatusType = Literal["expired", "soon", "fresh", "none"]
 
 class HealthResponse(BaseModel):
     status: str = "ok"
-    version: str = "1.0.0"
+    version: str = "2.5.0"
 
 
 class ItemCreate(BaseModel):
@@ -73,6 +73,15 @@ class ItemUpdate(BaseModel):
     notes: Optional[str] = None
     is_favorite: Optional[bool] = None
     min_quantity: Optional[int] = Field(default=None, ge=0)
+
+    @field_validator(
+        "name", "quantity", "unit", "location", "price_cents", "is_favorite", "min_quantity"
+    )
+    @classmethod
+    def validate_not_null(cls, v: Any, info: ValidationInfo) -> Any:
+        if v is None:
+            raise ValueError(f"{info.field_name} must not be null")
+        return v
 
     @field_validator("name")
     @classmethod
@@ -158,10 +167,28 @@ class ShoppingCheckoutRequest(BaseModel):
     location: LocationType = "fridge"
 
 
+def _validate_http_url(v: Optional[str]) -> Optional[str]:
+    """Allow only empty/None or absolute http(s) URLs for recipe link fields."""
+    if v is None:
+        return None
+    stripped = v.strip()
+    if not stripped:
+        return None
+    parsed = urlparse(stripped)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise ValueError("only http:// or https:// URLs are allowed")
+    return stripped
+
+
 class RecipeIngredientInput(BaseModel):
     name: str = Field(..., min_length=1)
-    quantity: float = Field(default=1, gt=0)
+    quantity: float = Field(default=1, gt=0, allow_inf_nan=False)
     unit: str = "Stk"
+
+    @field_validator("name")
+    @classmethod
+    def validate_name(cls, v: str) -> str:
+        return _validate_name(v)  # type: ignore[return-value]
 
 
 class RecipeCreate(BaseModel):
@@ -182,6 +209,11 @@ class RecipeCreate(BaseModel):
     def validate_name(cls, v: str) -> str:
         return _validate_name(v)  # type: ignore[return-value]
 
+    @field_validator("image_url", "source_url")
+    @classmethod
+    def validate_urls(cls, v: Optional[str]) -> Optional[str]:
+        return _validate_http_url(v)
+
 
 class RecipeUpdate(BaseModel):
     name: Optional[str] = Field(default=None, min_length=1)
@@ -196,10 +228,24 @@ class RecipeUpdate(BaseModel):
     tags: Optional[list[str]] = None
     ingredients: Optional[list[RecipeIngredientInput]] = None
 
+    @field_validator(
+        "name", "servings", "prep_minutes", "cook_minutes", "steps", "tags", "ingredients"
+    )
+    @classmethod
+    def validate_not_null(cls, v: Any, info: ValidationInfo) -> Any:
+        if v is None:
+            raise ValueError(f"{info.field_name} must not be null")
+        return v
+
     @field_validator("name")
     @classmethod
     def validate_name(cls, v: Optional[str]) -> Optional[str]:
         return _validate_name(v)
+
+    @field_validator("image_url", "source_url")
+    @classmethod
+    def validate_urls(cls, v: Optional[str]) -> Optional[str]:
+        return _validate_http_url(v)
 
 
 class RecipeServingsRequest(BaseModel):
@@ -257,21 +303,23 @@ def _validate_import_url(v: str) -> str:
             raise ValueError("only https:// URLs are allowed")
     else:
         raise ValueError("only http(s) URLs are allowed")
-    if hostname in ("localhost", "metadata.google.internal") or hostname.endswith(".local"):
-        raise ValueError("hostname not allowed")
-    # Reject literal IP addresses (including octal/decimal/hex/short numeric forms)
-    # that are not globally routable (DNS rebinding / metadata SSRF)
-    literal = hostname.strip("[]")
-    alternate = _numeric_alternate_ipv4(literal)
-    if alternate is not None:
-        literal = alternate
-    try:
-        addr = _ipaddress.ip_address(literal)
-    except ValueError:
-        pass
-    else:
-        if not addr.is_global:
+    insecure_local = insecure_allowed and hostname in ("localhost", "127.0.0.1", "::1")
+    if not insecure_local:
+        if hostname in ("localhost", "metadata.google.internal") or hostname.endswith(".local"):
             raise ValueError("hostname not allowed")
+        # Reject literal IP addresses (including octal/decimal/hex/short numeric forms)
+        # that are not globally routable (DNS rebinding / metadata SSRF)
+        literal = hostname.strip("[]")
+        alternate = _numeric_alternate_ipv4(literal)
+        if alternate is not None:
+            literal = alternate
+        try:
+            addr = _ipaddress.ip_address(literal)
+        except ValueError:
+            pass
+        else:
+            if not addr.is_global:
+                raise ValueError("hostname not allowed")
     return stripped
 
 
@@ -314,6 +362,13 @@ class MealPlanUpdate(BaseModel):
     servings: Optional[int] = Field(default=None, ge=1)
     notes: Optional[str] = None
 
+    @field_validator("plan_date", "meal_type", "recipe_id", "servings")
+    @classmethod
+    def validate_not_null(cls, v: Any, info: ValidationInfo) -> Any:
+        if v is None:
+            raise ValueError(f"{info.field_name} must not be null")
+        return v
+
     @field_validator("plan_date")
     @classmethod
     def validate_plan_date(cls, v: Optional[str]) -> Optional[str]:
@@ -349,6 +404,25 @@ class ReceiptCreate(BaseModel):
     items: list[ReceiptItemInput] = Field(default_factory=list)
     add_to_inventory: bool = False
     location: LocationType = "fridge"
+
+    @field_validator("receipt_date")
+    @classmethod
+    def validate_receipt_date(cls, v: Optional[str]) -> Optional[str]:
+        return _validate_iso_date(v)
+
+
+class ReceiptUpdate(BaseModel):
+    store: Optional[str] = None
+    receipt_date: Optional[str] = None
+    total_cents: Optional[int] = Field(default=None, ge=0)
+    items: Optional[list[ReceiptItemInput]] = None
+
+    @field_validator("total_cents", "items")
+    @classmethod
+    def validate_not_null(cls, v: Any, info: ValidationInfo) -> Any:
+        if v is None:
+            raise ValueError(f"{info.field_name} must not be null")
+        return v
 
     @field_validator("receipt_date")
     @classmethod

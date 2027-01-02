@@ -17,12 +17,15 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.ExpandLess
@@ -49,6 +52,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -81,23 +85,30 @@ fun AusgabenScreen(
     var showTextImportDialog by remember { mutableStateOf(false) }
     var ocrStatus by remember { mutableStateOf<String?>(null) }
     var ocrLoading by remember { mutableStateOf(false) }
-    var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
+    var pendingCameraUri by rememberSaveable { mutableStateOf<Uri?>(null) }
+    var isSubmitting by remember { mutableStateOf(false) }
 
     fun runOcr(uri: Uri) {
         ocrLoading = true
         ocrStatus = "Lokale OCR analysiert Bon…"
         scope.launch {
-            val result = PhotoOcr.recognizeText(context, uri)
-            ocrLoading = false
-            result.onSuccess { text ->
-                if (text.isNotBlank()) {
-                    ocrStatus = null
-                    onImportReceiptText(text)
-                } else {
-                    ocrStatus = "Kein Text auf dem Bon erkannt. Bitte schärfer fotografieren oder Bon-Text eingeben."
+            try {
+                val result = PhotoOcr.recognizeText(context, uri)
+                ocrLoading = false
+                result.onSuccess { text ->
+                    if (text.isNotBlank()) {
+                        ocrStatus = null
+                        onImportReceiptText(text)
+                    } else {
+                        ocrStatus = "Kein Text auf dem Bon erkannt. Bitte schärfer fotografieren oder Bon-Text eingeben."
+                    }
+                }.onFailure { err ->
+                    ocrStatus = "OCR-Fehler: ${err.localizedMessage ?: "Unbekannt"}"
                 }
-            }.onFailure { err ->
-                ocrStatus = "OCR-Fehler: ${err.localizedMessage ?: "Unbekannt"}"
+            } finally {
+                if (uri.authority == "${context.packageName}.fileprovider") {
+                    PhotoOcr.deleteTempPhoto(context, uri)
+                }
             }
         }
     }
@@ -184,42 +195,47 @@ fun AusgabenScreen(
         }
 
         item {
-            Row(
+            Column(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Button(
-                    onClick = { launchReceiptCamera() },
-                    enabled = !ocrLoading,
-                    colors = ButtonDefaults.buttonColors(containerColor = FridgeColors.TealFresh),
-                    shape = RoundedCornerShape(12.dp),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                    modifier = Modifier.weight(1f)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Icon(Icons.Default.CameraAlt, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(5.dp))
-                    Text("Bon fotografieren", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-                OutlinedButton(
-                    onClick = { imagePickerLauncher.launch("image/*") },
-                    enabled = !ocrLoading,
-                    shape = RoundedCornerShape(12.dp),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(Icons.Default.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(5.dp))
-                    Text("Aus Galerie", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Button(
+                        onClick = { launchReceiptCamera() },
+                        enabled = !ocrLoading,
+                        colors = FridgeColors.accentButtonColors,
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp),
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                    ) {
+                        Icon(Icons.Default.CameraAlt, contentDescription = "Bon fotografieren", modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Bon fotografieren", maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
+                    OutlinedButton(
+                        onClick = { imagePickerLauncher.launch("image/*") },
+                        enabled = !ocrLoading,
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp),
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                    ) {
+                        Icon(Icons.Default.PhotoLibrary, contentDescription = "Bon aus Galerie wählen", modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Aus Galerie", maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
                 }
                 OutlinedButton(
                     onClick = { showTextImportDialog = true },
                     shape = RoundedCornerShape(12.dp),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                    modifier = Modifier.weight(1f)
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
                 ) {
-                    Icon(Icons.Default.TextSnippet, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(5.dp))
-                    Text("Bon-Text", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Icon(Icons.Default.TextSnippet, contentDescription = "Bon-Text eingeben", modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Bon-Text eingeben", maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
             }
             if (ocrLoading) {
@@ -331,7 +347,12 @@ fun AusgabenScreen(
             onDismissRequest = { showTextImportDialog = false },
             title = { Text("Bon-Text importieren (OCR-Parser)", fontWeight = FontWeight.Bold) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     Text(
                         text = "Füge den erkannten Bon-Text ein oder tippe Positionen ein:",
                         style = MaterialTheme.typography.bodySmall,
@@ -349,10 +370,12 @@ fun AusgabenScreen(
             confirmButton = {
                 Button(
                     onClick = {
+                        if (isSubmitting) return@Button
+                        isSubmitting = true
                         onImportReceiptText(rawText)
                         showTextImportDialog = false
                     },
-                    enabled = rawText.isNotBlank()
+                    enabled = rawText.isNotBlank() && !isSubmitting
                 ) {
                     Text("Bon verbuchen")
                 }
@@ -401,7 +424,10 @@ private fun ExpenseKpiCard(
 private fun ReceiptCard(receipt: Receipt) {
     var expanded by remember { mutableStateOf(false) }
 
-    EditorialCard(onClick = { expanded = !expanded }) {
+    EditorialCard(
+        onClick = { expanded = !expanded },
+        contentDescription = if (expanded) "Kassenbon ${receipt.store} einklappen" else "Kassenbon ${receipt.store} ausklappen"
+    ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -440,7 +466,7 @@ private fun ReceiptCard(receipt: Receipt) {
                     )
                     Icon(
                         imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                        contentDescription = null
+                        contentDescription = if (expanded) "Positionen ausblenden" else "Positionen anzeigen"
                     )
                 }
             }

@@ -1,5 +1,6 @@
 package de.fridgetrack.app.ui.screens
 
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,8 +15,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Edit
@@ -62,6 +65,7 @@ import de.fridgetrack.app.ui.components.EditorialCard
 import de.fridgetrack.app.ui.components.ExpiryBadge
 import de.fridgetrack.app.ui.theme.FridgeColors
 import java.time.LocalDate
+import java.time.format.DateTimeFormatter
 
 private data class ItemGroup(
     val key: String,
@@ -225,7 +229,7 @@ fun KuehlschrankScreen(
                             )
                             Button(
                                 onClick = { showAddDialog = true },
-                                colors = ButtonDefaults.buttonColors(containerColor = FridgeColors.TealFresh),
+                                colors = FridgeColors.accentButtonColors,
                                 shape = RoundedCornerShape(12.dp)
                             ) { Text("+ Artikel hinzufügen") }
                         }
@@ -276,10 +280,10 @@ fun KuehlschrankScreen(
         FloatingActionButton(
             onClick = { showAddDialog = true },
             containerColor = FridgeColors.TealFresh,
-            contentColor = Color.White,
+            contentColor = FridgeColors.onAccent,
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .padding(16.dp)
+                .padding(start = 16.dp, end = 16.dp, bottom = 80.dp)
         ) {
             Icon(Icons.Default.Add, contentDescription = "Artikel hinzufügen")
         }
@@ -610,7 +614,16 @@ private fun FavoriteAndMinStockFields(
         Switch(
             checked = isFavorite,
             onCheckedChange = onFavoriteChange,
-            colors = SwitchDefaults.colors(checkedTrackColor = FridgeColors.AmberSoon)
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = FridgeColors.onAccent,
+                checkedTrackColor = FridgeColors.AmberSoon,
+                checkedBorderColor = FridgeColors.AmberSoon,
+                checkedIconColor = FridgeColors.AmberSoonOnContainer,
+                uncheckedThumbColor = FridgeColors.onAccent,
+                uncheckedTrackColor = FridgeColors.InkMuted,
+                uncheckedBorderColor = FridgeColors.InkMuted,
+                uncheckedIconColor = FridgeColors.InkMuted
+            )
         )
     }
     Row(
@@ -647,6 +660,15 @@ private fun FavoriteAndMinStockFields(
     }
 }
 
+private val GERMAN_DATE_FORMATTER = DateTimeFormatter.ofPattern("dd.MM.uuuu")
+
+private fun parseFlexibleDate(input: String): LocalDate? {
+    val trimmed = input.trim()
+    if (trimmed.isBlank()) return null
+    return runCatching { LocalDate.parse(trimmed) }.getOrNull()
+        ?: runCatching { LocalDate.parse(trimmed, GERMAN_DATE_FORMATTER) }.getOrNull()
+}
+
 @Composable
 private fun EditItemDialog(
     item: InventoryItem,
@@ -662,14 +684,18 @@ private fun EditItemDialog(
     var isFavorite by remember(item.id, item.isFavorite) { mutableStateOf(item.isFavorite) }
     var minQuantity by remember(item.id, item.minQuantity) { mutableIntStateOf(item.minQuantity) }
 
-    val dateIsValid = expiryDate.isBlank() || runCatching { LocalDate.parse(expiryDate.trim()) }.isSuccess
-    val quickChips = listOf("+3 T" to 3, "+7 T" to 7, "+14 T" to 14, "+30 T" to 30)
+    val dateIsValid = expiryDate.isBlank() || parseFlexibleDate(expiryDate) != null
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Artikel bearbeiten", fontWeight = FontWeight.Bold) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
@@ -682,25 +708,28 @@ private fun EditItemDialog(
                     value = expiryDate,
                     onValueChange = {
                         expiryDate = it
-                        dateError = it.isNotBlank() && runCatching { LocalDate.parse(it.trim()) }.isFailure
+                        dateError = it.isNotBlank() && parseFlexibleDate(it) == null
                     },
-                    label = { Text("Ablaufdatum (YYYY-MM-DD)") },
-                    placeholder = { Text("2026-12-31") },
+                    label = { Text("Ablaufdatum (YYYY-MM-DD oder TT.MM.JJJJ)") },
+                    placeholder = { Text("2026-12-31 oder 31.12.2026") },
                     singleLine = true,
                     isError = dateError,
-                    supportingText = if (dateError) ({ Text("Bitte gültiges Datum: YYYY-MM-DD") }) else null,
+                    supportingText = if (dateError) ({ Text("Bitte gültiges Datum: YYYY-MM-DD oder TT.MM.JJJJ") }) else null,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
                     modifier = Modifier.fillMaxWidth()
                 )
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    quickChips.forEach { (label, days) ->
+                    listOf("+3 T" to 3, "+7 T" to 7, "+14 T" to 14, "+30 T" to 30).forEach { (label, days) ->
+                        val targetDate = LocalDate.now().plusDays(days.toLong()).toString()
                         FilterChip(
-                            selected = expiryDate == LocalDate.now().plusDays(days.toLong()).toString(),
+                            selected = parseFlexibleDate(expiryDate)?.toString() == targetDate,
                             onClick = {
-                                expiryDate = LocalDate.now().plusDays(days.toLong()).toString()
+                                expiryDate = targetDate
                                 dateError = false
                             },
                             label = { Text(label, style = MaterialTheme.typography.labelSmall) }
@@ -725,9 +754,12 @@ private fun EditItemDialog(
         },
         confirmButton = {
             Button(
-                onClick = { onSave(name.trim(), expiryDate.trim().takeIf { it.isNotBlank() }, isFavorite, minQuantity) },
+                onClick = {
+                    val normalizedDate = if (expiryDate.isBlank()) "" else parseFlexibleDate(expiryDate)?.toString()
+                    onSave(name.trim(), normalizedDate, isFavorite, minQuantity)
+                },
                 enabled = name.isNotBlank() && dateIsValid,
-                colors = ButtonDefaults.buttonColors(containerColor = FridgeColors.TealFresh)
+                colors = FridgeColors.accentButtonColors
             ) { Text("Speichern") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Abbrechen") } }
@@ -752,15 +784,30 @@ private fun AddInventoryDialog(
     var isFavorite by remember { mutableStateOf(false) }
     var minQuantity by remember { mutableIntStateOf(0) }
 
+    val parsedQuantity = runCatching {
+        quantityText.trim().replace(',', '.').toDoubleOrNull()
+    }.getOrNull()
+    val parsedDays = daysText.trim().toIntOrNull()
+
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Neuer Artikel", fontWeight = FontWeight.Bold) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Name") }, placeholder = { Text("z.B. Naturjoghurt") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(value = category, onValueChange = { category = it }, label = { Text("Kategorie") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    items(categoryOptions) { option ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    categoryOptions.forEach { option ->
                         FilterChip(
                             selected = category == option,
                             onClick = { category = option },
@@ -768,8 +815,13 @@ private fun AddInventoryDialog(
                         )
                     }
                 }
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    items(StorageLocation.entries) { loc ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    StorageLocation.entries.forEach { loc ->
                         FilterChip(
                             selected = location == loc,
                             onClick = { location = loc },
@@ -780,20 +832,29 @@ private fun AddInventoryDialog(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
                         value = quantityText,
-                        onValueChange = { quantityText = it.filter { ch -> ch.isDigit() } },
+                        onValueChange = {
+                            quantityText = it.filter { ch -> ch.isDigit() || ch == ',' || ch == '.' }
+                        },
                         label = { Text("Menge") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         singleLine = true,
+                        isError = parsedQuantity == null || parsedQuantity <= 0.0,
                         modifier = Modifier.weight(1f)
                     )
                     OutlinedTextField(value = unit, onValueChange = { unit = it }, label = { Text("Einheit") }, singleLine = true, modifier = Modifier.weight(1f))
                 }
                 OutlinedTextField(
                     value = daysText,
-                    onValueChange = { daysText = it.filter { ch -> ch.isDigit() || ch == '-' } },
+                    onValueChange = {
+                        daysText = it.filter { ch -> ch.isDigit() || ch == '-' }.take(4)
+                    },
                     label = { Text("Haltbar (Tage)") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     singleLine = true,
+                    isError = parsedDays == null || parsedDays !in -365..3650,
+                    supportingText = if (parsedDays == null || parsedDays !in -365..3650) {
+                        { Text("Bitte ganze Tage zwischen -365 und 3650") }
+                    } else null,
                     modifier = Modifier.fillMaxWidth()
                 )
                 FavoriteAndMinStockFields(
@@ -808,16 +869,19 @@ private fun AddInventoryDialog(
             Button(
                 onClick = {
                     onAdd(
-                        name, category, location,
-                        quantityText.toIntOrNull() ?: 1,
+                        name.trim(), category.trim(), location,
+                        (parsedQuantity ?: 1.0).let { q ->
+                            if (q <= 0.0) 1 else q.toInt().coerceAtLeast(1)
+                        },
                         unit,
-                        daysText.toIntOrNull() ?: 7,
+                        (parsedDays ?: 7).coerceIn(-365, 3650),
                         isFavorite,
                         minQuantity
                     )
                 },
-                enabled = name.isNotBlank(),
-                colors = ButtonDefaults.buttonColors(containerColor = FridgeColors.TealFresh)
+                enabled = name.isNotBlank() && parsedQuantity != null && parsedQuantity > 0.0 &&
+                    parsedDays != null && parsedDays in -365..3650,
+                colors = FridgeColors.accentButtonColors
             ) { Text("Hinzufügen") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Abbrechen") } }

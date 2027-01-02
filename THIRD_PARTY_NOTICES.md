@@ -12,12 +12,12 @@ Declared in `backend/requirements.txt`.
 
 | Library | Declared version | License | Project |
 | --- | --- | --- | --- |
-| FastAPI | `>=0.115.0` | MIT | https://github.com/fastapi/fastapi |
-| Uvicorn (`uvicorn[standard]`) | `>=0.32.0` | BSD-3-Clause | https://github.com/encode/uvicorn |
-| Pydantic | `>=2.9.0` | MIT | https://github.com/pydantic/pydantic |
+| FastAPI | `0.141.1` | MIT | https://github.com/fastapi/fastapi |
+| Uvicorn (`uvicorn[standard]`) | `0.51.0` | BSD-3-Clause | https://github.com/encode/uvicorn |
+| Pydantic | `2.13.4` | MIT | https://github.com/pydantic/pydantic |
 | Starlette *(transitive via FastAPI)* | — | BSD-3-Clause | https://github.com/encode/starlette |
-| httpx | `>=0.27.0` | BSD-3-Clause | https://github.com/encode/httpx |
-| pytest | `>=8.0.0` | MIT | https://github.com/pytest-dev/pytest |
+| httpx | `0.28.1` | BSD-3-Clause | https://github.com/encode/httpx |
+| pytest *(dev/test only)* | `9.1.1` | MIT | https://github.com/pytest-dev/pytest |
 
 Optional external CLI used by the Instagram Reel recipe importer (documented in `README.md`
 and invoked via `shutil.which("yt-dlp")` in `backend/services.py`; not a Python requirement):
@@ -53,6 +53,13 @@ Bundled OCR training data under `android/app/src/main/assets/tessdata/`:
 | Asset | Source | License | Project |
 | --- | --- | --- | --- |
 | `deu.traineddata`, `eng.traineddata` | `tessdata_fast` (German + English LSTM models) | Apache-2.0 | https://github.com/tesseract-ocr/tessdata_fast |
+
+SHA-256 checksums of the bundled model files (for F-Droid / IzzyOnDroid provenance):
+
+| Asset | SHA-256 |
+| --- | --- |
+| `android/app/src/main/assets/tessdata/deu.traineddata` | `19d219bbb6672c869d20a9636c6816a81eb9a71796cb93ebe0cb1530e2cdb22d` |
+| `android/app/src/main/assets/tessdata/eng.traineddata` | `7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2` |
 
 Notes:
 - CameraX POMs additionally declare a **BSD License** for bundled `libyuv` components

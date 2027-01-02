@@ -24,7 +24,7 @@ import java.nio.ByteBuffer
  * source of stride/pixelStride bugs and OOM on high-resolution frames).
  */
 object BarcodeDecoder {
-    private const val MAX_FRAME_PIXELS = 2_000_000
+    private const val MAX_FRAME_PIXELS = 3_000_000
     private const val MAX_BITMAP_PIXELS = 4_000_000
 
     private val supportedFormats = listOf(
@@ -83,6 +83,7 @@ object BarcodeDecoder {
         val height = image.height
         if (width <= 0 || height <= 0) return null
         if (width.toLong() * height > MAX_FRAME_PIXELS) return null
+        val rotation = ((imageProxy.imageInfo.rotationDegrees % 360) + 360) % 360
 
         return when (image.format) {
             ImageFormat.YUV_420_888 -> {
@@ -90,23 +91,26 @@ object BarcodeDecoder {
                 val yBuffer = yPlane.buffer.duplicate()
                 // Validate stride/limit before touching the native-backed buffer.
                 val rowStride = yPlane.rowStride
-                val ySize = rowStride * height
-                if (rowStride < width || ySize <= 0 || yBuffer.remaining() < ySize) return null
+                // The last row needs only `width` valid bytes, no trailing stride padding.
+                val minRequired = rowStride * (height - 1) + width
+                if (rowStride < width || minRequired <= 0 || yBuffer.remaining() < minRequired) return null
                 // Compact to a contiguous width*height luminance buffer (rowStride may exceed width).
                 val yData = ByteArray(width * height)
-                val rowBytes = ByteArray(rowStride)
                 for (row in 0 until height) {
-                    yBuffer.get(rowBytes)
-                    System.arraycopy(rowBytes, 0, yData, row * width, width)
+                    yBuffer.position(row * rowStride)
+                    yBuffer.get(yData, row * width, width)
                 }
+                val rotated = rotateYPlane(yData, width, height, rotation)
+                val outWidth = if (rotation == 90 || rotation == 270) height else width
+                val outHeight = if (rotation == 90 || rotation == 270) width else height
                 val source = PlanarYUVLuminanceSource(
-                    yData,
-                    width,
-                    height,
+                    rotated,
+                    outWidth,
+                    outHeight,
                     0,
                     0,
-                    width,
-                    height,
+                    outWidth,
+                    outHeight,
                     false
                 )
                 reader.decode(BinaryBitmap(HybridBinarizer(source)))?.text
@@ -122,7 +126,15 @@ object BarcodeDecoder {
                     maxOf(1, longest / maxEdge)
                 } else 1
                 val options = BitmapFactory.Options().apply { inSampleSize = sampleSize }
-                val bitmap = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, options) ?: return null
+                val decoded = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, options) ?: return null
+                val bitmap = if (rotation == 0) decoded else {
+                    val matrix = android.graphics.Matrix().apply { postRotate(rotation.toFloat()) }
+                    val rotated = Bitmap.createBitmap(
+                        decoded, 0, 0, decoded.width, decoded.height, matrix, true
+                    )
+                    if (rotated !== decoded) decoded.recycle()
+                    rotated
+                }
                 try {
                     decode(bitmap)
                 } finally {
@@ -131,6 +143,48 @@ object BarcodeDecoder {
             }
             else -> null
         }
+    }
+
+    /**
+     * Rotates a compacted Y (luminance) plane clockwise by [rotation] degrees (0/90/180/270),
+     * returning a new contiguous buffer; dimensions swap for 90/270.
+     */
+    private fun rotateYPlane(
+        src: ByteArray,
+        width: Int,
+        height: Int,
+        rotation: Int
+    ): ByteArray {
+        if (rotation == 0) return src
+        val outWidth = if (rotation == 90 || rotation == 270) height else width
+        val outHeight = if (rotation == 90 || rotation == 270) width else height
+        val dst = ByteArray(outWidth * outHeight)
+        for (y in 0 until outHeight) {
+            for (x in 0 until outWidth) {
+                val srcX: Int
+                val srcY: Int
+                when (rotation) {
+                    90 -> {
+                        srcX = y
+                        srcY = outWidth - 1 - x
+                    }
+                    180 -> {
+                        srcX = width - 1 - x
+                        srcY = height - 1 - y
+                    }
+                    270 -> {
+                        srcX = outHeight - 1 - y
+                        srcY = x
+                    }
+                    else -> {
+                        srcX = x
+                        srcY = y
+                    }
+                }
+                dst[y * outWidth + x] = src[srcY * width + srcX]
+            }
+        }
+        return dst
     }
 
     private fun readPlaneToByteArray(plane: android.media.Image.Plane): ByteArray {

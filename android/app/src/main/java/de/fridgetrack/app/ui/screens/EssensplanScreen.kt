@@ -11,10 +11,13 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CalendarMonth
@@ -49,6 +52,7 @@ import androidx.compose.ui.unit.dp
 import de.fridgetrack.app.model.MealPlanEntry
 import de.fridgetrack.app.model.MealType
 import de.fridgetrack.app.model.Recipe
+import de.fridgetrack.app.ui.components.ConfirmDialog
 import de.fridgetrack.app.ui.components.EditorialCard
 import de.fridgetrack.app.ui.components.EmptyStateCard
 import de.fridgetrack.app.ui.theme.FridgeColors
@@ -69,6 +73,7 @@ fun EssensplanScreen(
 ) {
     var weekOffset by remember { mutableStateOf(0) }
     var showPlanDialog by remember { mutableStateOf<LocalDate?>(null) }
+    var pendingDeleteEntry by remember { mutableStateOf<MealPlanEntry?>(null) }
 
     val today = LocalDate.now()
     val monday = today.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY)).plusWeeks(weekOffset.toLong())
@@ -133,7 +138,7 @@ fun EssensplanScreen(
                 Button(
                     onClick = { showPlanDialog = preferredPlanDate },
                     shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = FridgeColors.TealFresh)
+                    colors = FridgeColors.accentButtonColors
                 ) {
                     Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(4.dp))
@@ -161,9 +166,22 @@ fun EssensplanScreen(
                 date = day,
                 entries = entries,
                 onAddMeal = { showPlanDialog = day },
-                onDeleteEntry = onDeleteEntry
+                onRequestDeleteEntry = { pendingDeleteEntry = it }
             )
         }
+    }
+
+    val deleteEntry = pendingDeleteEntry
+    if (deleteEntry != null) {
+        ConfirmDialog(
+            title = "Mahlzeit löschen?",
+            message = "„${deleteEntry.title}“ (${deleteEntry.mealType.label}) wird aus dem Essensplan entfernt.",
+            onConfirm = {
+                onDeleteEntry(deleteEntry.id)
+                pendingDeleteEntry = null
+            },
+            onDismiss = { pendingDeleteEntry = null }
+        )
     }
 
     val dialogDate = showPlanDialog
@@ -186,7 +204,7 @@ private fun DayCard(
     date: LocalDate,
     entries: List<MealPlanEntry>,
     onAddMeal: () -> Unit,
-    onDeleteEntry: (String) -> Unit
+    onRequestDeleteEntry: (MealPlanEntry) -> Unit
 ) {
     val today = LocalDate.now()
     val isToday = date == today
@@ -295,8 +313,8 @@ private fun DayCard(
                                 }
                             }
                             IconButton(
-                                onClick = { onDeleteEntry(entry.id) },
-                                modifier = Modifier.size(32.dp)
+                                onClick = { onRequestDeleteEntry(entry) },
+                                modifier = Modifier.size(48.dp)
                             ) {
                                 Icon(
                                     Icons.Default.DeleteOutline,
@@ -326,6 +344,7 @@ private fun PlanMealDialog(
     var selectedRecipeId by remember { mutableStateOf<String?>(null) }
     var customTitle by remember { mutableStateOf("") }
     var servings by remember { mutableStateOf(2) }
+    var isSubmitting by remember { mutableStateOf(false) }
 
     val selectedRecipe = recipes.firstOrNull { it.id == selectedRecipeId }
     val effectiveTitle = selectedRecipe?.title ?: customTitle.trim()
@@ -335,11 +354,18 @@ private fun PlanMealDialog(
         title = { Text("Mahlzeit planen", fontWeight = FontWeight.Bold) },
         text = {
             Column(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text("Datum wählen", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
                     availableDates.forEach { d ->
                         FilterChip(
                             selected = selectedDate == d,
@@ -359,7 +385,12 @@ private fun PlanMealDialog(
                 }
 
                 Text("Mahlzeit", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
                     MealType.entries.forEach { type ->
                         FilterChip(
                             selected = mealType == type,
@@ -375,19 +406,22 @@ private fun PlanMealDialog(
 
                 if (recipes.isNotEmpty()) {
                     Text("Rezept auswählen (optional)", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        item {
-                            FilterChip(
-                                selected = selectedRecipeId == null,
-                                onClick = { selectedRecipeId = null },
-                                label = { Text("Eigener Titel", style = MaterialTheme.typography.labelSmall) },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = FridgeColors.TealFreshContainer,
-                                    selectedLabelColor = FridgeColors.TealFreshOnContainer
-                                )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        FilterChip(
+                            selected = selectedRecipeId == null,
+                            onClick = { selectedRecipeId = null },
+                            label = { Text("Eigener Titel", style = MaterialTheme.typography.labelSmall) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = FridgeColors.TealFreshContainer,
+                                selectedLabelColor = FridgeColors.TealFreshOnContainer
                             )
-                        }
-                        items(recipes, key = { it.id }) { r ->
+                        )
+                        recipes.forEach { r ->
                             FilterChip(
                                 selected = selectedRecipeId == r.id,
                                 onClick = {
@@ -447,6 +481,8 @@ private fun PlanMealDialog(
         confirmButton = {
             Button(
                 onClick = {
+                    if (isSubmitting) return@Button
+                    isSubmitting = true
                     onSave(
                         MealPlanEntry(
                             id = "",
@@ -458,8 +494,8 @@ private fun PlanMealDialog(
                         )
                     )
                 },
-                enabled = effectiveTitle.isNotBlank(),
-                colors = ButtonDefaults.buttonColors(containerColor = FridgeColors.TealFresh)
+                enabled = effectiveTitle.isNotBlank() && !isSubmitting,
+                colors = FridgeColors.accentButtonColors
             ) { Text("Speichern") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Abbrechen") } }

@@ -40,14 +40,14 @@ muss nicht angepasst werden.
 
 **Fix (empfohlen): HTTPS-Reverse-Proxy (Caddy)** vor den Container schalten und in der
 App `https://fridge.example.com` einstellen; `docker-compose.yml` kann auf
-`127.0.0.1:8790:8790` bleiben. Rezept siehe [QUICKSTART.md](QUICKSTART.md#4-https-mit-caddy-empfohlen-für-handy--lan-domain).
+`127.0.0.1:8790:8790` bleiben. Rezept siehe [QUICKSTART.md](QUICKSTART.md#4-https-mit-caddy-empfohlen-für-handy-landomain).
 Für ein vertrauenswürdiges LAN genügt alternativ der Schalter **„LAN-Klartext erlauben“**;
 HTTPS ist langfristig sicherer (keine Klartext-Token im WLAN) und nötig für den
 Web-Kamera-Scan.
 
 **Ursache 3: Token-Auth aktiviert, aber kein Token in der App.**
 Bei `FRIDGETRACK_AUTH_MODE=token` liefert die API `401` → die App meldet Offline.
-Siehe [401 unauthorized](#401-unauthorized) und in der App die
+Siehe [401 `{"detail":"Authentication required"}`](#401-detailauthentication-required) und in der App die
 Bearer-Token-Einstellung prüfen.
 
 **Ursache 4: Container läuft nicht / Healthcheck rot.**
@@ -69,7 +69,7 @@ eine LAN-Domain ohne TLS ist die Kamera-API nicht verfügbar.
 **Fix:**
 - Lokal am Docker-Host: `http://localhost:8790` verwenden (funktioniert ohne TLS).
 - Vom Handy/anderen Gerät: HTTPS über Caddy/Traefik einrichten
-  (siehe [QUICKSTART.md](QUICKSTART.md#4-https-mit-caddy-empfohlen-für-handy--lan-domain))
+  (siehe [QUICKSTART.md](QUICKSTART.md#4-https-mit-caddy-empfohlen-für-handy-landomain))
   und die Web-App über `https://…` öffnen.
 - Browser-Berechtigung für die Kamera erlauben; bei HTTP-LAN-Alternativen kann man
   Chrome-Flag `unsafely-treat-insecure-origin-as-secure` setzen – nur als Notbehelf.
@@ -99,6 +99,10 @@ environment:
 - Nach Änderung `docker compose up -d` ausführen.
 - Bei nicht-Loopback-Hosts ist wildcard CORS generell deaktiviert; ohne passende Origin
   bzw. ohne passendes Origin-Schema werden auch Preflight-Requests nicht freigegeben.
+- Die 403 betrifft **nur Browser-Origin-Prüfungen** auf schreibenden Requests; sie tritt
+  sowohl im `token`- als auch im `accounts`-Modus auf. Bewusst öffentlich (ohne Origin-
+  und ohne Token-Prüfung) bleiben `/api/health`, `/api/app/latest` und
+  `/api/app/latest.apk`, damit Container-Healthcheck und In-App-Update funktionieren.
 
 ---
 
@@ -121,7 +125,10 @@ trägt kein gültiges `Authorization: Bearer <TOKEN>`.
 - Geheimnis ggf. neu erzeugen: `openssl rand -hex 32`, in `.env` eintragen, neu starten.
 
 **Hinweis:** `/api/health`, `/api/app/latest` und `/api/app/latest.apk` sind bewusst
-öffentlich, damit Healthcheck und App-Update-Prüfung funktionieren.
+öffentlich (kein `Authorization`-Header, keine `Origin`-Prüfung), damit Healthcheck und
+App-Update-Prüfung auch ohne Token funktionieren. Alle übrigen `/api/*`-Routen sind im
+`token`- und `accounts`-Modus geschützt; ein 403 auf einen schreibenden Browser-Request ist
+dagegen ein Origin-Problem (siehe [403 `{"detail":"Origin not allowed"}`](#403-detailorigin-not-allowed)).
 
 ---
 
@@ -147,7 +154,7 @@ trägt kein gültiges `Authorization: Bearer <TOKEN>`.
 6. **Internes LAN ohne öffentliche IP:** ACME/HTTP-01 funktioniert nicht. Eigene CA /
    selbstsigniertes Zertifikat in Caddy (`tls /etc/caddy/cert.pem /etc/caddy/key.pem`)
    verwenden und Zertifikat auf den Geräten vertrauen (siehe
-   [QUICKSTART.md](QUICKSTART.md#4-https-mit-caddy-empfohlen-für-handy--lan-domain)).
+   [QUICKSTART.md](QUICKSTART.md#4-https-mit-caddy-empfohlen-für-handy-landomain)).
 7. **Origin nach TLS-Wechsel anpassen:** `FRIDGETRACK_AUTH_ORIGIN` muss genau die neue
    `https://…`-Origin enthalten, sonst 403 (siehe oben).
 
@@ -175,8 +182,9 @@ aus Sicherheitsgründen abgebrochen – das ist kein Server-Bug.
 - Hash muss zur **exakt ausgelieferten Datei** passen (nicht zu einem älteren Build/
   anderem Asset). Nach Re-Upload oder Rebuild Digest neu berechnen.
 - Prüfen: `curl -s https://api.github.com/repos/Nio20-max/FridgeTrack/releases/latest`
-  → `assets[].digest` und `browser_download_url` (muss von `github.com` oder
-  `objects.githubusercontent.com` kommen).
+  → `assets[].digest` und `browser_download_url` (muss von `github.com`,
+  `objects.githubusercontent.com` oder `release-assets.githubusercontent.com`
+  kommen).
 - Cache: `/api/app/latest` cached GitHub-Antworten 10 Minuten; nach Release-Änderung
   bis zu 10 Minuten warten oder Container neu starten.
 

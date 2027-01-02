@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <meta name="theme-color" content="#0f766e">
   <meta name="description" content="FridgeTrack — Kühlschrank, Essensplan, Rezepte, Einkaufsliste & Ausgaben im Blick.">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' https: data: blob:; connect-src 'self'; media-src 'self' blob:; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' https: data: blob: http://localhost:* http://127.0.0.1:* http://[::1]:*; connect-src 'self'; media-src 'self' blob:; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self'">
   <title>FridgeTrack — Küche & Vorrat</title>
   <link rel="manifest" href="manifest.json">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230f766e'/%3E%3Crect x='18' y='10' width='28' height='44' rx='5' fill='none' stroke='%23fff' stroke-width='4'/%3E%3Cline x1='18' y1='28' x2='46' y2='28' stroke='%23fff' stroke-width='3'/%3E%3C/svg%3E">
@@ -30,29 +30,29 @@
       </div>
 
       <nav class="nav-list" role="tablist" aria-label="Bereiche">
-        <button class="nav-item active" data-tab="inventory" role="tab" aria-selected="true" type="button">
+        <button class="nav-item active" data-tab="inventory" role="tab" aria-selected="true" tabindex="0" type="button">
           <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="2" width="14" height="20" rx="3"/><line x1="5" y1="9" x2="19" y2="9"/><line x1="8" y1="5" x2="8" y2="7"/><line x1="8" y1="12" x2="8" y2="16"/></svg>
           <span>Kühlschrank</span>
           <span class="nav-badge" id="nav-badge-inventory" hidden>0</span>
         </button>
-        <button class="nav-item" data-tab="meal-plan" role="tab" aria-selected="false" type="button">
+        <button class="nav-item" data-tab="meal-plan" role="tab" aria-selected="false" tabindex="-1" type="button">
           <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/><path d="M8 15h3"/><path d="M14 15h2"/></svg>
           <span>Essensplan</span>
         </button>
-        <button class="nav-item" data-tab="recipes" role="tab" aria-selected="false" type="button">
+        <button class="nav-item" data-tab="recipes" role="tab" aria-selected="false" tabindex="-1" type="button">
           <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 2v7c0 1.1.9 2 2 2h4a2 2 0 0 0 2-2V2"/><path d="M7 2v20"/><path d="M21 15V2a5 5 0 0 0-5 5v6c0 1.1.9 2 2 2h3Zm0 0v7"/></svg>
           <span>Rezepte</span>
         </button>
-        <button class="nav-item" data-tab="shopping" role="tab" aria-selected="false" type="button">
+        <button class="nav-item" data-tab="shopping" role="tab" aria-selected="false" tabindex="-1" type="button">
           <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="21" r="1"/><circle cx="20" cy="21" r="1"/><path d="M1 1h4l2.68 13.39a2 2 0 0 0 2 1.61h9.72a2 2 0 0 0 2-1.61L23 6H6"/></svg>
           <span>Einkauf</span>
           <span class="nav-badge" id="nav-badge-shopping" hidden>0</span>
         </button>
-        <button class="nav-item" data-tab="expenses" role="tab" aria-selected="false" type="button">
+        <button class="nav-item" data-tab="expenses" role="tab" aria-selected="false" tabindex="-1" type="button">
           <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 2v20l2-1 2 1 2-1 2 1 2-1 2 1 2-1 2 1V2l-2 1-2-1-2 1-2-1-2 1-2-1-2 1Z"/><path d="M14 8H8"/><path d="M16 12H8"/><path d="M13 16H8"/></svg>
           <span>Ausgaben</span>
         </button>
-        <button class="nav-item" data-tab="scan" role="tab" aria-selected="false" type="button">
+        <button class="nav-item" data-tab="scan" role="tab" aria-selected="false" tabindex="-1" type="button">
           <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/><line x1="7" y1="12" x2="17" y2="12"/></svg>
           <span>Scannen</span>
         </button>
@@ -64,6 +64,7 @@
           <span class="theme-label">Design</span>
           <span class="theme-value" data-theme-value>System</span>
         </button>
+        <button type="button" class="btn btn-secondary btn-logout" id="btn-logout" hidden>Abmelden</button>
       </div>
     </aside>
 
@@ -84,6 +85,7 @@
           <button class="btn btn-icon btn-ghost" id="btn-refresh-all" title="Aktualisieren" aria-label="Daten aktualisieren">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>
           </button>
+          <button type="button" class="btn btn-icon btn-ghost btn-logout-mobile" data-logout hidden title="Abmelden" aria-label="Abmelden">↪</button>
         </div>
       </header>
 
@@ -111,17 +113,17 @@
           </div>
 
           <div class="kpi-grid kpi-grid-3" id="inventory-kpis">
-            <button class="kpi-card active-filter" data-expiry-filter="all" type="button">
+            <button class="kpi-card active-filter" data-expiry-filter="all" type="button" aria-pressed="true">
               <span class="kpi-label"><svg class="inline-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="5" y="2" width="14" height="20" rx="3"/><line x1="5" y1="9" x2="19" y2="9"/></svg> Gesamt</span>
               <span class="kpi-value" id="kpi-inv-total">0</span>
               <span class="kpi-hint">Alle Artikel im Bestand</span>
             </button>
-            <button class="kpi-card kpi-warning" data-expiry-filter="expiring" type="button">
+            <button class="kpi-card kpi-warning" data-expiry-filter="expiring" type="button" aria-pressed="false">
               <span class="kpi-label"><svg class="inline-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg> Bald ab</span>
               <span class="kpi-value" id="kpi-inv-expiring">0</span>
               <span class="kpi-hint">In ≤ 3 Tagen verbrauchen</span>
             </button>
-            <button class="kpi-card kpi-expired" data-expiry-filter="expired" type="button">
+            <button class="kpi-card kpi-expired" data-expiry-filter="expired" type="button" aria-pressed="false">
               <span class="kpi-label"><svg class="inline-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg> Abgelaufen</span>
               <span class="kpi-value" id="kpi-inv-expired">0</span>
               <span class="kpi-hint">Bitte prüfen &amp; raus</span>
@@ -130,11 +132,11 @@
 
           <div class="toolbar">
             <div class="chip-group" role="group" aria-label="Lagerort Filter">
-              <button class="chip active" data-location="all" type="button">Alle</button>
-              <button class="chip" data-location="fridge" type="button">Kühlschrank</button>
-              <button class="chip" data-location="freezer" type="button">Gefrierfach</button>
-              <button class="chip" data-location="pantry" type="button">Vorrat</button>
-              <button class="chip" data-location="household" type="button">Bad &amp; Haushalt</button>
+              <button class="chip active" data-location="all" type="button" aria-pressed="true">Alle</button>
+              <button class="chip" data-location="fridge" type="button" aria-pressed="false">Kühlschrank</button>
+              <button class="chip" data-location="freezer" type="button" aria-pressed="false">Gefrierfach</button>
+              <button class="chip" data-location="pantry" type="button" aria-pressed="false">Vorrat</button>
+              <button class="chip" data-location="household" type="button" aria-pressed="false">Bad &amp; Haushalt</button>
               <button class="chip chip-favorite" id="chip-favorites" type="button" aria-pressed="false">★ Favoriten</button>
             </div>
             <div class="search-box">
@@ -204,6 +206,13 @@
             </div>
           </div>
 
+          <div class="recipes-toolbar">
+            <div class="search-box">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+              <input type="search" id="recipe-search" placeholder="Rezepte durchsuchen…" aria-label="Rezepte durchsuchen">
+            </div>
+          </div>
+
           <div id="recipes-list" class="recipes-grid" aria-live="polite"></div>
         </section>
 
@@ -215,9 +224,10 @@
               <h1 id="heading-shopping">Einkaufsliste</h1>
               <p class="view-subtitle">Abhaken beim Einkaufen und direkt als Bon verbuchen.</p>
             </div>
-            <button class="btn btn-primary" id="btn-open-checkout" type="button">
+            <button class="btn btn-primary" id="btn-open-checkout" type="button" aria-describedby="checkout-checked-count">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="20 6 9 17 4 12"/></svg>
               <span>Einkauf abschließen</span>
+              <span class="nav-badge" id="checkout-checked-count">0 abgestrichen</span>
             </button>
           </div>
 
@@ -253,8 +263,13 @@
             </div>
             <button class="btn btn-primary" id="btn-open-receipt-modal" type="button">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 2v20l2-1 2 1 2-1 2 1 2-1 2 1 2-1 2 1V2l-2 1-2-1-2 1-2-1-2 1-2-1-2 1Z"/><line x1="12" y1="8" x2="12" y2="16"/><line x1="8" y1="12" x2="16" y2="12"/></svg>
-              <span>Bon scannen / einfügen</span>
+              <span>Bon-Text einfügen</span>
             </button>
+          </div>
+
+          <div id="expenses-error" class="inline-alert danger dismissible-alert" role="alert" hidden>
+            <span class="inline-alert-text"></span>
+            <button type="button" class="inline-alert-dismiss" data-dismiss-alert aria-label="Fehlermeldung schließen">✕</button>
           </div>
 
           <div class="kpi-grid kpi-grid-4">
@@ -269,9 +284,27 @@
             <div class="card"><div class="card-header"><h2>Ausgaben pro Monat</h2></div><div id="chart-months" class="chart-box"></div></div>
           </div>
 
+          <div class="card" id="card-by-store" hidden>
+            <div class="card-header"><h2>Ausgaben nach Laden</h2></div>
+            <div id="chart-stores" class="chart-box"></div>
+          </div>
+
           <div class="card">
             <div class="card-header"><h2>Letzte Kassenbons</h2></div>
             <div id="receipts-list" class="receipts-list" aria-live="polite"></div>
+          </div>
+
+          <div class="card settings-card" id="data-settings-card">
+            <div class="card-header"><h2>Daten &amp; Konto</h2></div>
+            <div class="modal-body">
+              <p class="muted-text">Exportiere deine Daten als JSON oder verwalte deine Sitzungen.</p>
+              <div class="settings-actions">
+                <button type="button" class="btn btn-secondary" id="btn-export-json">JSON-Export herunterladen</button>
+                <button type="button" class="btn btn-secondary" id="btn-logout-all-devices" hidden>Alle Geräte abmelden</button>
+                <button type="button" class="btn btn-danger-outline" id="btn-delete-account" hidden>Konto &amp; Daten löschen</button>
+              </div>
+              <p id="settings-error" class="auth-error muted-text" role="alert"></p>
+            </div>
           </div>
         </section>
 
@@ -287,11 +320,11 @@
 
           <div class="card scan-mode-card">
             <div class="mode-switch" role="radiogroup" aria-label="Scan-Modus">
-              <button type="button" class="mode-btn mode-in active" id="btn-mode-in" role="radio" aria-checked="true">
+              <button type="button" class="mode-btn mode-in active" id="btn-mode-in" role="radio" aria-checked="true" tabindex="0">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M12 5v14"/><path d="m19 12-7 7-7-7"/></svg>
                 <div><span class="mode-title">Rein · Einlagern</span><span class="mode-desc">Bestand erhöhen</span></div>
               </button>
-              <button type="button" class="mode-btn mode-out" id="btn-mode-out" role="radio" aria-checked="false">
+              <button type="button" class="mode-btn mode-out" id="btn-mode-out" role="radio" aria-checked="false" tabindex="-1">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg>
                 <div><span class="mode-title">Raus · Entnehmen</span><span class="mode-desc">Verbrauch buchen</span></div>
               </button>
@@ -382,22 +415,22 @@
 
     <!-- ==================== MOBILE BOTTOM BAR (6 VIEWS) ==================== -->
     <nav class="bottom-nav" role="tablist" aria-label="Mobile Navigation">
-      <button class="bottom-nav-item active" data-tab="inventory" role="tab" aria-selected="true" type="button">
+      <button class="bottom-nav-item active" data-tab="inventory" role="tab" aria-selected="true" tabindex="0" type="button">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="5" y="2" width="14" height="20" rx="3"/><line x1="5" y1="9" x2="19" y2="9"/></svg><span>Vorrat</span>
       </button>
-      <button class="bottom-nav-item" data-tab="meal-plan" role="tab" aria-selected="false" type="button">
+      <button class="bottom-nav-item" data-tab="meal-plan" role="tab" aria-selected="false" tabindex="-1" type="button">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg><span>Plan</span>
       </button>
-      <button class="bottom-nav-item" data-tab="recipes" role="tab" aria-selected="false" type="button">
+      <button class="bottom-nav-item" data-tab="recipes" role="tab" aria-selected="false" tabindex="-1" type="button">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 2v7c0 1.1.9 2 2 2h4a2 2 0 0 0 2-2V2"/><path d="M7 2v20"/><path d="M21 15V2a5 5 0 0 0-5 5v6c0 1.1.9 2 2 2h3Zm0 0v7"/></svg><span>Rezepte</span>
       </button>
-      <button class="bottom-nav-item" data-tab="shopping" role="tab" aria-selected="false" type="button">
+      <button class="bottom-nav-item" data-tab="shopping" role="tab" aria-selected="false" tabindex="-1" type="button">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="9" cy="21" r="1"/><circle cx="20" cy="21" r="1"/><path d="M1 1h4l2.68 13.39a2 2 0 0 0 2 1.61h9.72a2 2 0 0 0 2-1.61L23 6H6"/></svg><span>Einkauf</span>
       </button>
-      <button class="bottom-nav-item" data-tab="expenses" role="tab" aria-selected="false" type="button">
+      <button class="bottom-nav-item" data-tab="expenses" role="tab" aria-selected="false" tabindex="-1" type="button">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 2v20l2-1 2 1 2-1 2 1 2-1 2 1 2-1 2 1V2l-2 1-2-1-2 1-2-1-2 1-2-1-2 1Z"/><path d="M14 8H8"/><path d="M16 12H8"/></svg><span>Ausgaben</span>
       </button>
-      <button class="bottom-nav-item bottom-nav-scan" data-tab="scan" role="tab" aria-selected="false" type="button">
+      <button class="bottom-nav-item bottom-nav-scan" data-tab="scan" role="tab" aria-selected="false" tabindex="-1" type="button">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/><line x1="7" y1="12" x2="17" y2="12"/></svg><span>Scannen</span>
       </button>
     </nav>
@@ -531,14 +564,27 @@
     </form>
   </dialog>
 
-  <!-- Import Recipe from URL -->
+  <!-- Import Recipe from URL or pasted text -->
   <dialog id="modal-import-recipe" class="modal" aria-labelledby="modal-import-title">
     <form method="dialog" id="form-import-recipe" class="modal-box">
-      <div class="modal-header"><h2 id="modal-import-title">Rezept von URL importieren</h2><button type="button" class="btn btn-icon btn-ghost modal-close" data-close="modal-import-recipe" aria-label="Schließen">✕</button></div>
+      <div class="modal-header"><h2 id="modal-import-title">Rezept importieren</h2><button type="button" class="btn btn-icon btn-ghost modal-close" data-close="modal-import-recipe" aria-label="Schließen">✕</button></div>
       <div class="modal-body">
-        <p class="muted-text">Füge einen Rezept-Link ein (z. B. von Chefkoch oder Instagram). Wir laden die Zutaten und Schritte und öffnen das Rezept zur Kontrolle vor dem Speichern.</p>
-        <div class="form-row"><label for="import-url">Rezept-URL *</label><input type="url" id="import-url" required placeholder="https://www.chefkoch.de/... oder Instagram Reel Link"></div>
-        <div id="import-error" class="inline-alert" hidden></div>
+        <div class="import-mode-tabs" role="tablist" aria-label="Import-Methode">
+          <button type="button" class="btn btn-secondary import-mode-tab active" id="btn-import-mode-url" role="tab" aria-selected="true">Von URL</button>
+          <button type="button" class="btn btn-secondary import-mode-tab" id="btn-import-mode-text" role="tab" aria-selected="false">Text einfügen</button>
+        </div>
+        <div id="import-url-section">
+          <p class="muted-text">Füge einen Rezept-Link ein (z. B. von Chefkoch oder Instagram). Wir laden die Zutaten und Schritte und öffnen das Rezept zur Kontrolle vor dem Speichern.</p>
+          <div class="form-row"><label for="import-url">Rezept-URL *</label><input type="url" id="import-url" placeholder="https://www.chefkoch.de/... oder Instagram Reel Link"></div>
+        </div>
+        <div id="import-text-section" hidden>
+          <p class="muted-text">Füge Rezepttext mit Titel, Zutaten und Schritten ein. Das Rezept wird zur Kontrolle vor dem Speichern geöffnet.</p>
+          <div class="form-row import-text-row"><label for="import-text">Rezepttext *</label><textarea id="import-text" rows="8" placeholder="Titel&#10;Zutaten&#10;- 200 g Mehl&#10;Zubereitung&#10;1. Alles vermengen…"></textarea></div>
+        </div>
+        <div id="import-error" class="inline-alert dismissible-alert" role="alert" hidden>
+          <span class="inline-alert-text"></span>
+          <button type="button" class="inline-alert-dismiss" data-dismiss-alert aria-label="Fehlermeldung schließen">✕</button>
+        </div>
         <div id="import-job-status" class="inline-alert" hidden aria-live="polite"></div>
       </div>
       <div class="modal-footer">
@@ -567,12 +613,16 @@
   <!-- Receipt Parse & Save -->
   <dialog id="modal-receipt" class="modal modal-box-lg" aria-labelledby="modal-receipt-title">
     <form method="dialog" id="form-receipt" class="modal-box">
-      <div class="modal-header"><h2 id="modal-receipt-title">Bon scannen / einfügen</h2><button type="button" class="btn btn-icon btn-ghost modal-close" data-close="modal-receipt" aria-label="Schließen">✕</button></div>
+      <div class="modal-header"><h2 id="modal-receipt-title">Bon-Text einfügen</h2><button type="button" class="btn btn-icon btn-ghost modal-close" data-close="modal-receipt" aria-label="Schließen">✕</button></div>
       <div class="modal-body">
         <div class="form-row">
           <div class="row-between"><label for="receipt-raw-text">Kassenbon-Text einfügen oder Datei hochladen</label><label class="btn btn-sm btn-secondary file-upload-btn">Textdatei wählen<input type="file" id="receipt-file-input" accept=".txt,.csv,.log,text/plain" hidden></label></div>
           <textarea id="receipt-raw-text" rows="5" placeholder="Kassenbon-Text hier einfügen…"></textarea>
           <div class="row-end"><button type="button" class="btn btn-secondary" id="btn-parse-receipt">Bon analysieren</button></div>
+          <div id="receipt-error" class="inline-alert danger dismissible-alert" role="alert" hidden>
+            <span class="inline-alert-text"></span>
+            <button type="button" class="inline-alert-dismiss" data-dismiss-alert aria-label="Fehlermeldung schließen">✕</button>
+          </div>
         </div>
         <div id="receipt-parsed-section" class="parsed-section" hidden>
           <hr class="divider">
@@ -601,10 +651,16 @@
   <div id="auth-overlay" class="auth-overlay" hidden>
     <div class="auth-card" role="dialog" aria-modal="true" aria-labelledby="auth-title">
       <h2 id="auth-title">Anmelden</h2>
+      <p id="auth-hint" class="auth-hint muted-text" hidden></p>
       <form id="auth-form">
-        <div class="form-row"><label for="auth-username">Benutzername</label><input id="auth-username" type="text" autocomplete="username" required></div>
-        <div class="form-row"><label for="auth-password">Passwort</label><input id="auth-password" type="password" autocomplete="current-password" required minlength="10"></div>
-        <div class="form-row" id="auth-confirm-row" hidden><label for="auth-password2">Passwort wiederholen</label><input id="auth-password2" type="password" autocomplete="new-password" minlength="10"></div>
+        <div id="auth-credentials">
+          <div class="form-row"><label for="auth-username">Benutzername</label><input id="auth-username" type="text" autocomplete="username" required></div>
+          <div class="form-row"><label for="auth-password">Passwort</label><input id="auth-password" type="password" autocomplete="current-password" required minlength="10"></div>
+          <div class="form-row" id="auth-confirm-row" hidden><label for="auth-password2">Passwort wiederholen</label><input id="auth-password2" type="password" autocomplete="new-password" minlength="10"></div>
+        </div>
+        <div id="auth-token-row" hidden>
+          <div class="form-row"><label for="auth-token">API-Token (Bearer)</label><input id="auth-token" type="password" autocomplete="off" spellcheck="false" placeholder="FRIDGETRACK-Token einfügen"></div>
+        </div>
         <p id="auth-error" class="auth-error muted-text" role="alert"></p>
         <div class="auth-actions">
           <button type="button" class="btn btn-secondary" id="auth-toggle-mode">Registrieren</button>
@@ -614,7 +670,6 @@
     </div>
   </div>
 
-  <button type="button" class="btn btn-ghost" id="btn-logout" hidden>Abmelden</button>
   <div id="toast-container" class="toast-container" aria-live="polite" aria-atomic="true"></div>
 
   <script src="vendor/html5-qrcode.min.js" defer></script>

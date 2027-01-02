@@ -19,10 +19,15 @@ Funktionen:
 
 Die Kamera ist optional (android.hardware.camera ist nicht erforderlich): Die App
 funktioniert auch mit angeschlossenem HID-Scanner oder manueller Eingabe.
+Die Android-App bietet ein Offline-Outbox für zwischengespeicherte Änderungen,
+wenn dein Server nicht erreichbar ist; die installierbare Web-App hat kein
+Offline-Caching.
 
 Quellcode: https://github.com/Nio20-max/FridgeTrack
 Lizenz: MIT
 
-Selbst gehostet / lokal: kein öffentlicher gehosteter Dienst, kein Konto
-erforderlich, kein Impressum erforderlich. Du betreibst deinen eigenen Server
-auf Loopback oder im LAN.
+Selbst gehostet / lokal: kein vom Autor betriebener öffentlicher Hosting-Dienst
+und kein Konto erforderlich. Ein optionaler selbst gehosteter Konten-Modus für
+Mehrbenutzer-Instanzen im LAN/VPN ist verfügbar; er ist standardmäßig aus und es
+ist kein Login erforderlich. Kein Impressum erforderlich — du betreibst deinen
+eigenen Server auf Loopback oder im LAN.
